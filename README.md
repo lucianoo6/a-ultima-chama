@@ -23,7 +23,7 @@ Vá em **[Releases](../../releases/latest)** e baixe o arquivo do seu sistema:
 |---|---|---|
 | Windows 10/11 | `A-Ultima-Chama-windows-x64.zip` | extraia e dê dois cliques em `A-Ultima-Chama.exe` (se o SmartScreen avisar: *Mais informações → Executar assim mesmo*) |
 | Linux | `A-Ultima-Chama-linux-x64.zip` | extraia e rode `./a-ultima-chama` |
-| macOS (Apple Silicon) | `A-Ultima-Chama-macos-arm64.zip` | extraia; na primeira vez, clique com o botão direito em `a-ultima-chama` → *Abrir* |
+| macOS | — | compile a partir do código: `cargo run --release` (veja abaixo) |
 
 Requisitos: placa de vídeo com Vulkan, DirectX 12 ou Metal (praticamente qualquer PC dos últimos 10 anos).
 Não precisa instalar nada: arte, fases e som estão todos dentro do executável.
@@ -36,7 +36,7 @@ cargo run --release
 
 Publicar uma nova versão: em **Actions → release → Run workflow**, informe a versão
 (ex.: `v1.1.0`); ou crie e envie uma tag (`git tag v1.1.0 && git push origin v1.1.0`).
-O GitHub Actions roda os testes, compila Windows, Linux e macOS e publica o release.
+O GitHub Actions roda os testes, compila Windows e Linux e publica o release.
 
 | Controle | Ação |
 |---|---|

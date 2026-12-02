@@ -1,4 +1,4 @@
-# Builds the game for Windows, Linux and macOS and attaches the archives to a
+# Builds the game for Windows and Linux and attaches the archives to a
 # GitHub Release. Runs when a tag like v1.0.0 is pushed (or manually).
 name: release
 
@@ -26,9 +26,6 @@ jobs:
             exe: octo_engine.exe
           - os: ubuntu-22.04
             name: linux-x64
-            exe: octo_engine
-          - os: macos-14
-            name: macos-arm64
             exe: octo_engine
     runs-on: ${{ matrix.os }}
     steps:
@@ -66,6 +63,7 @@ jobs:
 
   release:
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

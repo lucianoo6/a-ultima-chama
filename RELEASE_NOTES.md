@@ -6,7 +6,7 @@ Arte, fases, fonte e **até a música** são gerados por código: o jogo é um �
 |---|---|
 | **Windows 10/11** | `A-Ultima-Chama-windows-x64.zip` → extraia e abra `A-Ultima-Chama.exe` (no aviso do SmartScreen: *Mais informações → Executar assim mesmo*) |
 | **Linux** | `A-Ultima-Chama-linux-x64.zip` → extraia e rode `./a-ultima-chama` |
-| **macOS (Apple Silicon)** | `A-Ultima-Chama-macos-arm64.zip` → extraia, botão direito em `a-ultima-chama` → *Abrir* |
+| **macOS** | compile a partir do código: instale o Rust e rode `cargo run --release` |
 
 ### As fases
 - **I · Vila Sunshade**: acenda os lampiões da vila ao pôr do sol (tutorial)
