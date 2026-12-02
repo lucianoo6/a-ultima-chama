@@ -247,7 +247,10 @@ pub fn level_name(id: usize) -> (&'static str, &'static str) {
 
 pub fn make_sprite(sheet: &SpriteSheet, name: &str, pos: Vec3, ppu: f32, flip: bool, tint: [f32; 3], emissive: f32, sway: f32) -> SpriteInstance {
     let r = sheet.get(name);
-    SpriteInstance { pos: pos.to_array(), emissive, size: [r.w / ppu, r.h / ppu], flip: flip as u32 as f32, sway, uv: r.uv, tint: [tint[0], tint[1], tint[2], 1.0] }
+    let size = [r.w / ppu, r.h / ppu];
+    // tall props (trees, palms) stay closer to upright so they don't topple over the paths
+    let lean = if size[1] > 2.4 { 0.35 } else { 1.0 };
+    SpriteInstance { pos: pos.to_array(), emissive, size, flip: flip as u32 as f32, sway, uv: r.uv, tint: [tint[0], tint[1], tint[2], lean] }
 }
 
 fn tint(rng: &mut Rng) -> [f32; 3] {
@@ -823,6 +826,13 @@ fn forest(sheet: &SpriteSheet) -> Level {
             let (px, pz) = (x as f32 + rng.range(0.15, 0.85), z as f32 + rng.range(0.15, 0.85));
             let pos = Vec3::new(px, w.h(x, z).unwrap() as f32, pz);
             let near_walk = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| w.in_bounds(x + dx, z + dz) && !w.solid[(z + dz) as usize * MAP + (x + dx) as usize]);
+            // just south of a trail (between it and the camera) only low bushes grow
+            let open_north = (1..=2).any(|k| w.in_bounds(x, z - k) && !w.solid[(z - k) as usize * MAP + x as usize] && w.h(x, z - k).unwrap_or(0) >= 2);
+            if open_north {
+                let p2 = pos + Vec3::new(0.0, 0.0, rng.range(-0.2, 0.2));
+                sprites.push(make_sprite(sheet, if rng.chance(0.5) { "bush0" } else { "bush1" }, p2, rng.range(9.0, 11.0), rng.chance(0.5), [0.75, 0.9, 0.85], 0.0, 0.04));
+                continue;
+            }
             if rng.chance(0.62) {
                 let n = format!("pine{}", rng.next_u32() % 2);
                 let mut t = tint(&mut rng);
@@ -914,7 +924,7 @@ fn forest(sheet: &SpriteSheet) -> Level {
     lv.time_start = 22.6;
     lv.time_speed = 0.0;
     lv.sky = SkyMod { sun: Vec3::new(1.0, 1.15, 1.2), ambient: Vec3::new(1.35, 1.6, 1.6), horizon: Vec3::new(0.6, 0.9, 0.9), fog: 0.007, exposure: 1.45, eclipse: 0.0 };
-    lv.cam_pitch = 48f32.to_radians();
+    lv.cam_pitch = 36f32.to_radians();
     lv.cam_dist = 32.0;
     lv.ambience = Ambience::Forest;
     lv.lamps = lamps;
@@ -1122,7 +1132,7 @@ fn desert(sheet: &SpriteSheet) -> Level {
     ];
     lv.center = Vec3::new(28.0, 2.0, 28.0);
     lv.radius = 48.0;
-    lv.cam_pitch = 38f32.to_radians();
+    lv.cam_pitch = 34f32.to_radians();
     lv
 }
 
@@ -1206,7 +1216,7 @@ fn summit(sheet: &SpriteSheet) -> Level {
     lv.time_start = 0.6;
     lv.time_speed = 0.0;
     lv.sky = SkyMod { sun: Vec3::new(1.5, 0.6, 1.7), ambient: Vec3::new(1.6, 1.05, 1.9), horizon: Vec3::new(1.4, 0.6, 1.5), fog: 0.009, exposure: 1.5, eclipse: 1.0 };
-    lv.cam_pitch = 40f32.to_radians();
+    lv.cam_pitch = 35f32.to_radians();
     lv.cam_dist = 40.0;
     lv.glows = (0..6)
         .map(|k| {
@@ -1295,6 +1305,10 @@ mod tests {
             let pts = reachable(&lv);
             for l in &lv.lamps {
                 assert!(near(&pts, l.pos, 1.5), "{}: lamp at {:?} unreachable", lv.name, l.pos);
+                if l.checkpoint {
+                    let r = lv.world.free_spot_near(l.pos);
+                    assert!(near(&pts, r, 0.5), "{}: respawn {:?} next to lamp {:?} is not on the walkable path", lv.name, r, l.pos);
+                }
             }
             for e in &lv.embers {
                 assert!(near(&pts, e.pos, 1.0), "{}: ember at {:?} unreachable", lv.name, e.pos);

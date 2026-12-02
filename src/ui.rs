@@ -255,6 +255,25 @@ impl Ui {
         self.quad(x, y, w, h, [u[0], u[1], u[0], u[1]], color);
     }
 
+    /// Flat-coloured arbitrary quad (corners in order).
+    pub fn quad_pts(&mut self, p: [[f32; 2]; 4], color: Color) {
+        let u = self.font.white_uv;
+        let v = |q: [f32; 2]| UiVertex { pos: q, uv: u, color };
+        let (a, b, c, d) = (v(p[0]), v(p[1]), v(p[2]), v(p[3]));
+        self.verts.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+
+    /// Filled ring between radii r0..r1 (r0 = 0 gives a disc).
+    pub fn ring(&mut self, cx: f32, cy: f32, r0: f32, r1: f32, color: Color) {
+        let n = 48;
+        for i in 0..n {
+            let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
+            let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
+            let p = |a: f32, r: f32| [cx + a.cos() * r, cy + a.sin() * r];
+            self.quad_pts([p(a0, r0), p(a0, r1), p(a1, r1), p(a1, r0)], color);
+        }
+    }
+
     /// Bordered translucent panel in the game's style.
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
         let s = self.scale;

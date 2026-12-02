@@ -89,7 +89,7 @@ fn occludes_hero(world: vec3<f32>, frag: vec4<f32>) -> bool {
         return false;
     }
     let d = (fp.xy / fp.w - hp.xy / hp.w) * vec2<f32>(G.extra.y, 1.0);
-    if (length(d) > 0.2) {
+    if (length(d) > 0.26) {
         return false;
     }
     let p = vec2<u32>(frag.xy);

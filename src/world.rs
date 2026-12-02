@@ -141,6 +141,27 @@ impl World {
         !self.blocked_by_object(x, z, r * 0.8)
     }
 
+    /// Closest spot (searching outward from `p`) where the player can stand on open
+    /// ground - used to place respawn points next to lamps without getting stuck.
+    pub fn free_spot_near(&self, p: Vec3) -> Vec3 {
+        let ok = |x: f32, z: f32| {
+            let (ix, iz) = (x.floor() as i32, z.floor() as i32);
+            self.in_bounds(ix, iz) && !self.solid[self.idx(ix as usize, iz as usize)] && self.can_stand(x, z, self.height_at(x, z), 0.35)
+        };
+        for ring in 0..24 {
+            let r = 0.7 + ring as f32 * 0.25;
+            for k in 0..16 {
+                // prefer the side facing the camera (+z) first
+                let a = std::f32::consts::FRAC_PI_2 + (k as f32 / 16.0) * std::f32::consts::TAU;
+                let (x, z) = (p.x + a.cos() * r, p.z + a.sin() * r);
+                if ok(x, z) {
+                    return Vec3::new(x, self.height_at(x, z), z);
+                }
+            }
+        }
+        p
+    }
+
     // ------------------------------------------------------------------ meshing
 
     pub fn terrain_mesh(&self) -> MeshBuilder {

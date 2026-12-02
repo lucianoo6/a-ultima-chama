@@ -30,7 +30,8 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, inst: SIn) -> SOut {
     );
     let c = corners[vi];
     let right = G.billboard_right.xyz;
-    let up = G.billboard_up.xyz;
+    // tint.w = how much this sprite turns to face the camera (1 = fully, small for tall trees)
+    let up = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), G.billboard_up.xyz, clamp(inst.tint.w, 0.0, 1.0)));
     var w = inst.pos + right * ((c.x - 0.5) * inst.size.x) + up * (c.y * inst.size.y);
     // wind: the top of the sprite sways, the base stays planted
     let phase = G.camera_pos.w * 1.6 + inst.pos.x * 0.7 + inst.pos.z * 0.9;

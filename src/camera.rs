@@ -53,10 +53,11 @@ impl Camera {
         self.forward_xz().cross(Vec3::Y).normalize_or_zero()
     }
 
-    /// Up vector used for sprite billboards. Sprites stay upright but lean slightly
-    /// toward the camera so they are not foreshortened by the camera pitch.
+    /// Up vector used for sprite billboards. A camera looking down sees an upright
+    /// sprite foreshortened (squashed), so sprites lean their top *away* from the
+    /// camera until they almost face it. Their base stays planted on the ground.
     pub fn billboard_up(&self) -> Vec3 {
-        let tilt = self.pitch * 0.55;
-        (Vec3::Y * tilt.cos() - self.forward_xz() * tilt.sin()).normalize()
+        let tilt = self.pitch * 0.85;
+        (Vec3::Y * tilt.cos() + self.forward_xz() * tilt.sin()).normalize()
     }
 }

@@ -82,6 +82,9 @@ fn screenshot(args: &[String]) {
             }
         }
     }
+    if args.iter().any(|a| a == "--no-dof") {
+        game.settings.dof = false;
+    }
     let frames: usize = arg(args, "--frames").and_then(|s| s.parse().ok()).unwrap_or(120);
     for _ in 0..frames {
         game.update(1.0 / 60.0, &input, w as f32 / h as f32);

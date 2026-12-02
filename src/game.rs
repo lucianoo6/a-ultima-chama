@@ -213,6 +213,9 @@ pub struct Game {
     pub music: Music,
     /// screenshot/testing: skip intro cards and dialogs
     pub skip_intro: bool,
+    help: bool,
+    minimap: bool,
+    map_colors: Vec<[f32; 4]>,
 }
 
 fn confirm(i: &Input) -> bool {
@@ -273,6 +276,9 @@ impl Game {
             sfx: Vec::new(),
             music: Music::Title,
             skip_intro: false,
+            help: false,
+            minimap: true,
+            map_colors: Vec::new(),
             level,
             sheet,
         };
@@ -322,6 +328,55 @@ impl Game {
             Ambience::Summit => Music::Boss,
         };
         self.screen = Screen::Playing;
+        self.build_map_colors();
+    }
+
+    /// Per-cell colours for the minimap, computed once per level.
+    fn build_map_colors(&mut self) {
+        use crate::world::Surface as S;
+        let w = &self.level.world;
+        let mut c = vec![[0.0f32; 4]; w.w * w.d];
+        for z in 0..w.d {
+            for x in 0..w.w {
+                let i = w.idx(x, z);
+                let h = w.height[i];
+                let base: [f32; 3] = if h < 2 {
+                    [0.16, 0.32, 0.58]
+                } else if w.solid[i] {
+                    if self.level.ambience == Ambience::Forest { [0.07, 0.2, 0.11] } else { [0.2, 0.17, 0.26] }
+                } else {
+                    match w.surface[i] {
+                        S::Grass | S::Flowers => [0.33, 0.55, 0.25],
+                        S::Forest => [0.26, 0.48, 0.24],
+                        S::Sand => [0.86, 0.76, 0.5],
+                        S::Path | S::Dirt => [0.74, 0.6, 0.4],
+                        S::Cobble | S::Stone => [0.6, 0.6, 0.64],
+                        S::Plank => [0.58, 0.4, 0.22],
+                        S::SandFloor => [0.95, 0.85, 0.64],
+                        S::DarkFloor => [0.32, 0.29, 0.42],
+                        S::Rune => [0.68, 0.42, 0.98],
+                        S::Plate => [1.0, 0.8, 0.3],
+                    }
+                };
+                let k = (0.82 + (h - 2).max(0) as f32 * 0.09).min(1.3);
+                c[i] = [base[0] * k, base[1] * k, base[2] * k, 1.0];
+            }
+        }
+        // buildings, walls and other large obstacles
+        for b in &w.blockers {
+            if (b[2] - b[0]) * (b[3] - b[1]) < 0.6 {
+                continue;
+            }
+            for z in b[1].floor() as i32..b[3].ceil() as i32 {
+                for x in b[0].floor() as i32..b[2].ceil() as i32 {
+                    let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
+                    if w.in_bounds(x, z) && cx > b[0] && cx < b[2] && cz > b[1] && cz < b[3] {
+                        c[w.idx(x as usize, z as usize)] = [0.5, 0.33, 0.27, 1.0];
+                    }
+                }
+            }
+        }
+        self.map_colors = c;
     }
 
     fn enter_title(&mut self) {
@@ -375,7 +430,11 @@ impl Game {
     }
 
     fn respawn(&mut self) {
-        let cp = self.checkpoint;
+        self.rebuild_dyn_blockers();
+        let mut cp = self.checkpoint;
+        if !self.level.world.can_stand(cp.x, cp.z, self.level.world.height_at(cp.x, cp.z), 0.3) {
+            cp = self.level.world.free_spot_near(cp);
+        }
         self.hero.a.pos = cp;
         self.hero.a.target = None;
         self.hero.hp = MAX_HP;
@@ -463,6 +522,23 @@ impl Game {
             }
         }
 
+        // controls overlay: freezes the game while open
+        if self.help {
+            if input.was_pressed(KeyCode::KeyH) || input.was_pressed(KeyCode::Escape) || confirm(input) {
+                self.help = false;
+                self.sfx.push(Sfx::Select);
+            }
+            self.particles.update(dt, self.elapsed);
+            return;
+        }
+        if input.was_pressed(KeyCode::KeyH) && matches!(self.screen, Screen::Title { .. } | Screen::Playing | Screen::Paused { .. }) && self.next.is_none() {
+            self.help = true;
+            self.sfx.push(Sfx::Confirm);
+            return;
+        }
+        if input.was_pressed(KeyCode::KeyN) {
+            self.minimap = !self.minimap;
+        }
         match self.screen {
             Screen::Title { sel, levels } => self.update_title(dt, input, sel, levels),
             Screen::Story { page } => {
@@ -585,6 +661,7 @@ impl Game {
         let on = |b: bool| if b { "ligado" } else { "desligado" };
         vec![
             "Continuar".into(),
+            "Controles (H)".into(),
             "Recomeçar fase".into(),
             format!("Profundidade de campo: {}", on(self.settings.dof)),
             format!("Brilho (bloom): {}", on(self.settings.bloom)),
@@ -614,14 +691,15 @@ impl Game {
             self.sfx.push(Sfx::Confirm);
             match s {
                 0 => self.screen = Screen::Playing,
-                1 => {
+                1 => self.help = true,
+                2 => {
                     let id = self.level.id;
                     self.go(if self.diorama { Next::Diorama } else { Next::Level(id) });
                 }
-                2 => self.settings.dof = !self.settings.dof,
-                3 => self.settings.bloom = !self.settings.bloom,
-                4 => self.settings.shadows = !self.settings.shadows,
-                5 => self.go(Next::Title),
+                3 => self.settings.dof = !self.settings.dof,
+                4 => self.settings.bloom = !self.settings.bloom,
+                5 => self.settings.shadows = !self.settings.shadows,
+                6 => self.go(Next::Title),
                 _ => self.quit = true,
             }
         }
@@ -1004,7 +1082,7 @@ impl Game {
                     });
                 }
                 if cp {
-                    self.checkpoint = Vec3::new(p.x + 0.6, p.y, p.z + 0.6);
+                    self.checkpoint = self.level.world.free_spot_near(p);
                     self.hero.hp = MAX_HP;
                     self.toast("Lampião aceso! Progresso salvo e vida restaurada.");
                 } else {
@@ -1716,6 +1794,7 @@ impl Game {
             if b.dying < 1.0 {
                 let f = (b.t * 5.0) as usize % 4;
                 let mut s = levels::make_sprite(sheet, &format!("boss_{f}"), b.pos + Vec3::Y * ((b.t * 1.7).sin() * 0.3), 12.0, false, [1.0; 3], 3.0, 0.0);
+                s.tint[3] = 1.0;
                 if b.hurt > 0.0 {
                     let k = 1.0 + b.hurt * 6.0;
                     s.tint = [k, k, k, 1.0];
@@ -1920,6 +1999,9 @@ impl Game {
             Screen::Dead => self.ui_dead(),
             Screen::Ending => self.ui_ending(),
         }
+        if self.help {
+            self.ui_help();
+        }
     }
 
     fn ui_title(&mut self, sel: usize, levels: bool) {
@@ -1960,7 +2042,7 @@ impl Game {
                 ui.text(w * 0.5 - tw * 0.5 - 10.0 * s + bob, y + 2.0 * s, "▶", 1.5, ui::GOLD);
             }
         }
-        let hint = "W/S ou setas: escolher   ESPAÇO: confirmar";
+        let hint = "W/S ou setas: escolher   ESPAÇO: confirmar   H: controles";
         ui.text_center(w * 0.5, h - ui.line_h(1.0) * 2.0, hint, 1.0, ui::DIM);
         if self.save.finished {
             ui.text_center(w * 0.5, py + ph + 6.0 * s, "★ Campanha concluída ★", 1.0, ui::GOLD);
@@ -2002,7 +2084,8 @@ impl Game {
             ui.text_sh(m + 6.0 * s, m + 5.0 * s, "MODO DIORAMA", 1.0, ui::GOLD);
             ui.text_sh(m + 6.0 * s, m + 5.0 * s + ui.line_h(1.0), "[ ] hora   T pausar tempo   5 acelerar", 1.0, ui::WHITE);
             let hh = self.time_of_day;
-            ui.text_sh(m + 6.0 * s, m + 5.0 * s + ui.line_h(1.0) * 2.0, &format!("{:02}:{:02}   1-4 efeitos   ESC menu", hh as u32, (hh.fract() * 60.0) as u32), 1.0, ui::DIM);
+            ui.text_sh(m + 6.0 * s, m + 5.0 * s + ui.line_h(1.0) * 2.0, &format!("{:02}:{:02}   H ajuda   ESC menu", hh as u32, (hh.fract() * 60.0) as u32), 1.0, ui::DIM);
+            self.ui_minimap();
             return;
         }
         // hearts
@@ -2049,9 +2132,12 @@ impl Game {
             let e = format!("✦ {}/{}", embers.0, embers.1);
             ui.text_sh(w - m - ui.measure(&e, 1.5), m + ui.line_h(1.0), &e, 1.5, [1.0, 0.65, 0.3, 1.0]);
         }
-        if lv_id == 2 && !self.portal_open {
-            let t = "X reinicia os blocos";
-            ui.text_sh(w - m - ui.measure(t, 1.0), m + ui.line_h(1.0) + ui.line_h(1.5), t, 1.0, ui::DIM);
+        let mut hy = m + ui.line_h(1.0) + if embers.1 > 0 { ui.line_h(1.5) } else { 0.0 };
+        for t in [if lv_id == 2 && !self.portal_open { "X reinicia os blocos" } else { "" }, "H ajuda · N mapa"] {
+            if !t.is_empty() {
+                ui.text_sh(w - m - ui.measure(t, 1.0), hy, t, 1.0, ui::DIM);
+                hy += ui.line_h(1.0);
+            }
         }
         // boss bar
         if let Some(b) = &self.boss {
@@ -2142,9 +2228,189 @@ impl Game {
         }
         // control hint during the first seconds of the first phase
         if lv_id == 0 && self.level_time < 25.0 && self.dialog.is_none() {
-            let hint = "WASD mover · SHIFT correr · ESPAÇO interagir · Q/E girar câmera · ESC pausa";
+            let hint = "WASD mover · SHIFT correr · ESPAÇO interagir · Q/E girar câmera · H todos os controles";
             ui.text_center(w * 0.5, h - 16.0 * s, hint, 1.0, ui::with_alpha(ui::DIM, ((25.0 - self.level_time) / 3.0).min(1.0)));
         }
+        if self.dialog.is_none() || self.card > 0.5 {
+            self.ui_minimap();
+        }
+    }
+
+    /// Circular minimap centred on the hero, rotating with the camera.
+    fn ui_minimap(&mut self) {
+        if !self.minimap || self.map_colors.is_empty() {
+            return;
+        }
+        let t = self.elapsed;
+        let lv = &self.level;
+        let hp = self.hero.a.pos;
+        let right = self.camera.right_xz();
+        let fwd = self.camera.forward_xz();
+        // markers: (world pos, colour, size, clamp to the rim when far away)
+        let mut marks: Vec<(Vec3, ui::Color, f32, bool)> = Vec::new();
+        let pulse = 0.75 + 0.25 * (t * 5.0).sin();
+        for n in &lv.npcs {
+            marks.push((n.actor.pos, [0.45, 0.75, 1.0, 1.0], 2.5, false));
+        }
+        for l in &lv.lamps {
+            if l.lit {
+                marks.push((l.pos, [1.0, 0.95, 0.6, 1.0], 2.0, false));
+            } else {
+                marks.push((l.pos, [1.0, 0.55, 0.15, pulse], 3.0, l.goal));
+            }
+        }
+        for sd in &lv.seeds {
+            if !sd.taken {
+                marks.push((sd.pos, [1.0, 0.9, 0.4, pulse], 3.5, true));
+            }
+        }
+        for b in &lv.braziers {
+            marks.push((b.pos, if b.lit { [1.0, 0.9, 0.5, 1.0] } else { [1.0, 0.45, 0.1, pulse] }, 3.2, !b.lit));
+        }
+        for &(x, z) in &lv.plates {
+            marks.push((Vec3::new(x as f32 + 0.5, 2.0, z as f32 + 0.5), [1.0, 0.8, 0.3, 1.0], 2.6, false));
+        }
+        for b in &lv.blocks {
+            marks.push((Vec3::new(b.cell.0 as f32 + 0.5, 2.0, b.cell.1 as f32 + 0.5), [0.55, 0.35, 0.9, 1.0], 2.6, false));
+        }
+        for sg in &lv.signs {
+            marks.push((sg.pos, [0.7, 0.5, 0.3, 1.0], 2.0, false));
+        }
+        for w in &lv.wisps {
+            if w.dead <= 0.0 {
+                marks.push((w.pos, [0.75, 0.3, 1.0, 1.0], 2.4, false));
+            }
+        }
+        if let Some(b) = &self.boss {
+            if b.dying <= 0.0 {
+                marks.push((b.pos, [0.8, 0.35, 1.0, pulse], 5.0, true));
+            }
+        }
+        if self.portal_open {
+            marks.push((lv.portal, [1.0, 1.0, 0.85, pulse], 4.0, true));
+        }
+        let face = self.hero.a.face;
+        let colors = &self.map_colors;
+        let world = &lv.world;
+        let ui = &mut self.ui;
+        let (w, h, s) = (ui.w, ui.h, ui.scale);
+        let r = 40.0 * s;
+        let (cx, cy) = (w - 8.0 * s - r - 4.0 * s, h - 8.0 * s - r - 4.0 * s);
+        let view = 14.0f32;
+        let cs = r / view;
+        let to_screen = |x: f32, z: f32| -> [f32; 2] {
+            let (dx, dz) = (x - hp.x, z - hp.z);
+            [cx + (dx * right.x + dz * right.z) * cs, cy - (dx * fwd.x + dz * fwd.z) * cs]
+        };
+        ui.ring(cx + s, cy + s, 0.0, r + 3.0 * s, [0.0, 0.0, 0.0, 0.4]);
+        ui.ring(cx, cy, 0.0, r + 1.0 * s, [0.04, 0.03, 0.08, 0.9]);
+        let (hx, hz) = (hp.x.floor() as i32, hp.z.floor() as i32);
+        let vr = view as i32 + 1;
+        for z in hz - vr..=hz + vr {
+            for x in hx - vr..=hx + vr {
+                if !world.in_bounds(x, z) {
+                    continue;
+                }
+                let (fx, fz) = (x as f32, z as f32);
+                let d = ((fx + 0.5 - hp.x).powi(2) + (fz + 0.5 - hp.z).powi(2)).sqrt();
+                if d > view - 0.6 {
+                    continue;
+                }
+                let mut c = colors[world.idx(x as usize, z as usize)];
+                c[3] = 0.92;
+                ui.quad_pts([to_screen(fx, fz), to_screen(fx + 1.0, fz), to_screen(fx + 1.0, fz + 1.0), to_screen(fx, fz + 1.0)], c);
+            }
+        }
+        for (p, c, size, clamp) in marks {
+            let [mut sx, mut sy] = to_screen(p.x, p.z);
+            let (dx, dy) = (sx - cx, sy - cy);
+            let dist = (dx * dx + dy * dy).sqrt();
+            let edge = r - 3.0 * s;
+            if dist > edge {
+                if !clamp {
+                    continue;
+                }
+                sx = cx + dx / dist * edge;
+                sy = cy + dy / dist * edge;
+            }
+            let hs = size * s * 0.5;
+            ui.rect(sx - hs - s, sy - hs - s, hs * 2.0 + 2.0 * s, hs * 2.0 + 2.0 * s, [0.0, 0.0, 0.0, 0.7 * c[3]]);
+            ui.rect(sx - hs, sy - hs, hs * 2.0, hs * 2.0, c);
+        }
+        // the hero: an arrow pointing where Lio faces
+        let f2 = {
+            let v = [face.x * right.x + face.z * right.z, -(face.x * fwd.x + face.z * fwd.z)];
+            let l = (v[0] * v[0] + v[1] * v[1]).sqrt().max(0.001);
+            [v[0] / l, v[1] / l]
+        };
+        let n = [-f2[1], f2[0]];
+        let a = 5.5 * s;
+        let pt = |u: f32, v: f32| [cx + f2[0] * u + n[0] * v, cy + f2[1] * u + n[1] * v];
+        ui.quad_pts([pt(a + s, 0.0), pt(-a * 0.8, a * 0.9), pt(-a * 0.3, 0.0), pt(-a * 0.8, -a * 0.9)], [0.0, 0.0, 0.0, 0.8]);
+        ui.quad_pts([pt(a, 0.0), pt(-a * 0.6, a * 0.7), pt(-a * 0.25, 0.0), pt(-a * 0.6, -a * 0.7)], [1.0, 1.0, 1.0, 1.0]);
+        // frame and north marker
+        ui.ring(cx, cy, r, r + 2.0 * s, [0.85, 0.68, 0.36, 1.0]);
+        // world north is -Z
+        let north = [-right.z, fwd.z];
+        let nl = (north[0] * north[0] + north[1] * north[1]).sqrt().max(0.001);
+        let (nx, ny) = (cx + north[0] / nl * (r + 1.0 * s), cy + north[1] / nl * (r + 1.0 * s));
+        ui.ring(nx, ny, 0.0, 6.0 * s, [0.06, 0.05, 0.11, 1.0]);
+        ui.ring(nx, ny, 5.0 * s, 6.0 * s, [0.85, 0.68, 0.36, 1.0]);
+        let nw = ui.measure("N", 1.0);
+        ui.text(nx - nw * 0.5, ny - 6.5 * s, "N", 1.0, ui::GOLD);
+    }
+
+    fn ui_help(&mut self) {
+        let tip = match (self.diorama, self.level.id) {
+            (true, _) => "Modo diorama: [ ] muda a hora, T pausa o tempo, 5 acelera o dia.",
+            (_, 0) => "Fale com os moradores e procure os lampiões apagados (laranja no mapa).",
+            (_, 1) => "Lampiões acesos afastam os espectros e viram ponto de retorno.",
+            (_, 2) => "Os pilares param as pedras. Planeje o caminho antes de empurrar.",
+            _ => "As poças roxas explodem após um instante: saia de cima delas!",
+        };
+        let rows: &[(&str, &str)] = &[
+            ("WASD / setas", "Mover"),
+            ("Shift", "Correr"),
+            ("Espaço / Enter", "Interagir, conversar, avançar diálogo"),
+            ("Segurar Espaço", "Acender braseiros (Fase IV)"),
+            ("F", "Clarão: dissipa espectros e orbes"),
+            ("X", "Reiniciar os blocos (Fase III)"),
+            ("Q / E", "Girar a câmera"),
+            ("R / G", "Inclinar a câmera"),
+            ("Roda do mouse, + / -", "Zoom"),
+            ("Botão direito + arrastar", "Orbitar a câmera"),
+            ("N", "Mostrar / ocultar o minimapa"),
+            ("Esc / P", "Pausa"),
+            ("1  2  3  4", "Profundidade, brilho, sombras, vinheta"),
+            ("F11 · M", "Tela cheia · ligar/desligar som"),
+        ];
+        let ui = &mut self.ui;
+        let (w, h, s) = (ui.w, ui.h, ui.scale);
+        ui.rect(0.0, 0.0, w, h, [0.0, 0.0, 0.02, 0.6]);
+        let lh = ui.line_h(1.0) * 1.15;
+        let kw = rows.iter().map(|r| ui.measure(r.0, 1.0)).fold(0.0, f32::max);
+        let vw = rows.iter().map(|r| ui.measure(r.1, 1.0)).fold(0.0, f32::max);
+        let tip_lines = ui.wrap(tip, 1.0, kw + vw + 16.0 * s);
+        let pw = kw + vw + 40.0 * s;
+        let ph = ui.line_h(2.2) + lh * rows.len() as f32 + lh * (tip_lines.len() as f32 + 2.5) + 14.0 * s;
+        let (px, py) = (w * 0.5 - pw * 0.5, (h * 0.5 - ph * 0.5).max(4.0 * s));
+        ui.panel(px, py, pw, ph, 0.97);
+        ui.text_center(w * 0.5, py + 7.0 * s, "CONTROLES", 2.2, ui::GOLD);
+        let y0 = py + 10.0 * s + ui.line_h(2.2);
+        for (i, (k, v)) in rows.iter().enumerate() {
+            let y = y0 + i as f32 * lh;
+            if i % 2 == 0 {
+                ui.rect(px + 8.0 * s, y - 2.0 * s, pw - 16.0 * s, lh, [0.25, 0.18, 0.38, 0.35]);
+            }
+            ui.text_sh(px + 14.0 * s + kw - ui.measure(k, 1.0), y, k, 1.0, ui::GOLD);
+            ui.text_sh(px + 26.0 * s + kw, y, v, 1.0, ui::WHITE);
+        }
+        let mut y = y0 + rows.len() as f32 * lh + lh * 0.5;
+        for l in &tip_lines {
+            ui.text_center(w * 0.5, y, l, 1.0, [0.75, 0.9, 1.0, 1.0]);
+            y += lh;
+        }
+        ui.text_center(w * 0.5, y + lh * 0.3, "H, ESC ou ESPAÇO para fechar", 1.0, ui::DIM);
     }
 
     fn ui_pause(&mut self, sel: usize) {
@@ -2275,6 +2541,10 @@ impl Game {
                 self.skip_intro = false;
                 self.load_level(0);
                 self.card = 0.0;
+            }
+            "help" => {
+                self.load_level(1);
+                self.help = true;
             }
             "pause" => {
                 self.load_level(0);
@@ -2503,6 +2773,49 @@ mod tests {
         g.hero.flare_cd = 0.0;
         press(&mut g, KeyCode::KeyF);
         assert!(g.level.wisps[1].dead > 0.0);
+    }
+
+    #[test]
+    fn respawn_at_lamp_is_free_to_move() {
+        for li in 0..4 {
+            let mut g = game_at(1);
+            g.level.wisps.clear();
+            let p = g.level.lamps[li].pos;
+            teleport(&mut g, p.x + 0.7, p.z + 0.5);
+            press(&mut g, KeyCode::Space);
+            assert!(g.level.lamps[li].lit);
+            g.screen = Screen::Dead;
+            g.respawn();
+            let start = g.hero.a.pos;
+            assert!(g.level.world.can_stand(start.x, start.z, start.y, 0.3), "respawn inside geometry at {start:?}");
+            let mut moved = 0.0f32;
+            for key in [KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD] {
+                let before = g.hero.a.pos;
+                let mut i = Input::default();
+                i.held.insert(key);
+                step(&mut g, &i, 20);
+                moved = moved.max((g.hero.a.pos - before).length());
+            }
+            assert!(moved > 0.5, "hero stuck after respawning at lamp {li} ({start:?})");
+        }
+    }
+
+    #[test]
+    fn help_and_minimap_keys() {
+        let mut g = game_at(1);
+        let before = g.hero.a.pos;
+        press(&mut g, KeyCode::KeyH);
+        assert!(g.help);
+        let mut i = Input::default();
+        i.held.insert(KeyCode::KeyW);
+        step(&mut g, &i, 30);
+        assert_eq!(g.hero.a.pos, before, "the game is frozen while the help is open");
+        press(&mut g, KeyCode::KeyH);
+        assert!(!g.help);
+        assert!(g.minimap);
+        press(&mut g, KeyCode::KeyN);
+        assert!(!g.minimap);
+        assert!(!g.map_colors.is_empty());
     }
 
     #[test]

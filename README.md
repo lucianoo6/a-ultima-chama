@@ -1,46 +1,89 @@
-# OCTO-ENGINE — an HD-2D engine in Rust
+# A ÚLTIMA CHAMA — uma campanha HD-2D no OCTO-ENGINE
 
-A small real-time engine that reproduces the **HD-2D** look of *Octopath Traveler II*:
-crisp pixel-art sprites standing in a lit, shadowed 3D diorama, finished with
-tilt-shift depth of field, bloom and colour grading. Rust + `wgpu` (Vulkan / Metal / DX12) + `winit`.
-**No external assets** — every texture and sprite is generated procedurally in code.
+Um jogo completo construído sobre o **OCTO-ENGINE** (Rust + `wgpu`): sprites de pixel art
+num diorama 3D iluminado, com tilt-shift, bloom e ciclo dia/noite.
+**Zero arquivos externos**: toda textura, sprite, fonte, fase e *até a música* é gerada por código.
 
-## Run
+> Há cem anos, o Devorador de Sóis engoliu o Sol. Só a Chama Ancestral, guardada nos
+> lampiões de Sunshade, mantém as sombras longe. Esta noite, todos se apagaram.
+> Você é **Lio**, aprendiz de acendedor de lampiões, e a sua lanterna ainda queima.
+
+## Jogar
 
 ```
-cargo run --release                                   # interactive demo
-cargo run --release -- --screenshot out.png --size 1920x1080 --time 18.6
+cargo run --release
 ```
-Screenshot options: `--time H` (0-24) `--yaw DEG` `--pitch DEG` `--zoom DIST` `--x X --z Z`.
-Headless mode works on any Vulkan driver, including software ones (mesa lavapipe).
 
-| Controls | |
+| Controle | Ação |
 |---|---|
-| WASD / arrows, Shift | move / run (camera-relative) |
-| Q / E, R / F, wheel, right-drag | rotate, tilt, zoom, orbit camera |
-| 1 / 2 / 3 / 4 | toggle DoF / bloom / shadows / vignette |
-| T, 5, `[` `]` | pause time, fast time, scrub time of day |
-| O, Esc | auto-orbit, quit |
+| WASD / setas | mover (relativo à câmera) |
+| Shift | correr |
+| Espaço / Enter | interagir, conversar, avançar diálogo, **segurar** para acender braseiros |
+| F | **Clarão** — dissipa espectros e orbes por perto (recarrega em ~2,6 s) |
+| X | reinicia os blocos do enigma (Fase III) |
+| Q / E · roda do mouse · botão direito + arrastar | girar · zoom · orbitar a câmera |
+| R / G (ou PageUp / PageDown) | inclinar a câmera |
+| Esc / P | pausa (controles, opções gráficas, recomeçar, voltar ao título) |
+| **H** | tela de **controles** (com uma dica da fase atual) — funciona no título, no jogo e na pausa |
+| **N** | mostra/oculta o **minimapa** |
+| 1 2 3 4 | liga/desliga profundidade de campo, bloom, sombras, vinheta |
+| F11 · M | tela cheia · silenciar som |
 
-## What makes it look HD-2D
+O progresso (fases liberadas e brasas coletadas) é salvo automaticamente em
+`%APPDATA%\ultima_chama\save.txt` (Windows) ou `~/.local/share/ultima_chama/save.txt`.
 
-| Feature | Where |
+## A campanha
+
+| Fase | Mecânica | Clima |
+|---|---|---|
+| **I · Vila Sunshade** | Tutorial: converse com os moradores e acenda os 9 lampiões; o Círculo do Amanhecer se abre no alto do morro | pôr do sol virando noite |
+| **II · Bosque dos Sussurros** | Recupere 3 Sementes de Luz nas clareiras guardadas por **espectros de sombra**. Use o Clarão; lampiões acesos viram *checkpoints* e zonas seguras. Os espinhos do santuário só recuam com as 3 sementes | noite, névoa, vaga-lumes, cogumelos que brilham |
+| **III · Ruínas de Âmbar** | **Enigma de empurrar blocos**: leve as 3 pedras rúnicas até as Placas do Sol para baixar o portão do templo (os pilares ajudam a "frear" as pedras) | tarde dourada no deserto, areia ao vento |
+| **IV · Cume do Eclipse** | **Chefe final**: o Devorador de Sóis dispara orbes, abre poças de sombra e invoca espectros. Segure Espaço junto a cada um dos 4 braseiros; cada chama o fere. Ao cair, o eclipse se desfaz e o sol nasce | eclipse violeta → amanhecer |
+
+**Minimapa** (canto inferior direito): circular, centrado no herói e girando junto com a câmera.
+Mostra trilhas, água e construções, lampiões apagados (laranja), sementes, braseiros, placas,
+blocos, espectros por perto, o chefe e o portal quando abre. Objetivos fora do alcance
+aparecem presos na borda, apontando a direção.
+
+Extras: 5 **Brasas da Chama** escondidas nas fases I–III, tela de resultados por fase
+(tempo, brasas, quedas), créditos com estatísticas, menu **Escolher fase** e o
+**Modo diorama** (passeio livre pela vila com controle de horário: `[` `]`, `T`, `5`).
+
+## O que foi adicionado ao motor
+
+| Recurso | Onde |
 |---|---|
-| Narrow-FOV, tilted "diorama" camera | `camera.rs` |
-| Upright, camera-facing nearest-filtered pixel sprites (lean toward camera to avoid foreshortening, wind sway, emissive pixels) | `shaders/sprite.wgsl` |
-| Voxel-style terrain/buildings, 32px tiles, per-vertex AO, tile variation | `world.rs`, `mesh.rs` |
-| Sun/moon shadow map (4096², PCF) cast by terrain **and** sprites | `renderer.rs`, `common.wgsl` |
-| Day/night cycle, keyframed light/sky/exposure, stars, clouds | `sky.rs`, `fx.wgsl` |
-| Dynamic point lights (lamps, campfire, doors), lit windows | `common.wgsl`, `terrain.wgsl` |
-| Pixel-quantised animated water with depth tint, foam, sun glints | `terrain.wgsl` |
-| HDR pipeline, bloom, **tilt-shift + depth DoF**, vignette, ACES, grading | `post.wgsl` |
-| Particles (fire, embers, smoke, leaves, dust, fireflies) | `particles.rs`, `fx.wgsl` |
-| Procedural pixel art: tiles, 4 animated 3-direction characters, props | `texture.rs` |
+| Máquina de estados do jogo, herói, inimigos, enigma, chefe, HUD, menus, save | `game.rs` |
+| As 4 fases (terreno, estruturas, decoração, objetivos) | `levels.rs` |
+| Fonte pixel 5×7 procedural com acentos do português + ícones; HUD, painéis, caixas de diálogo com efeito máquina de escrever | `ui.rs`, `shaders/ui.wgsl` |
+| Passo de UI sobre a imagem final, malha dinâmica (blocos, portão), troca de mundo por fase, caixa de sombra ajustada à fase | `renderer.rs` |
+| Fade, flash de dano, tremor de câmera, céu de eclipse com coroa | `post.wgsl`, `fx.wgsl` |
+| Oclusores entre a câmera e o herói ficam "vazados" em xadrez (árvores, casas) | `common.wgsl` |
+| Sprites inclinam o topo para *longe* da câmera e ficam de frente para ela (nada de personagem "achatado"); objetos altos como árvores inclinam menos | `camera.rs`, `sprite.wgsl` |
+| Minimapa giratório e tela de controles | `game.rs` (`ui_minimap`, `ui_help`) |
+| Superfícies com brilho constante (runas, placas, blocos ativos) | `terrain.wgsl` |
+| Novos tiles (arenito, basalto, runas, placas, chão de floresta, pedra com musgo) e sprites (espectros, chefe 72×88, braseiros, cactos, palmeiras, espinhos, sementes, brasas, herói com lanterna, novos NPCs) | `texture.rs`, `art.rs` |
+| Áreas sólidas, bloqueios dinâmicos e tiles de penhasco por fase | `world.rs` |
+| **Som 100% procedural**: sintetizador com efeitos e trilha generativa diferente para cada fase (escalas lídia, dórica, frígia, menor harmônica...) | `audio.rs` |
 
-## Layout
+## Ferramentas para desenvolvimento
+
 ```
-src/main.rs      window loop + headless screenshot mode
-src/renderer.rs  passes: shadow -> HDR scene -> bloom -> composite
-src/demo.rs      the demo town, actors, particles, time of day
-src/shaders/     WGSL (validated by `cargo test`)
+cargo test --release      # shaders, fonte, sintetizador e testes que JOGAM a campanha
+cargo run --release -- --screenshot out.png --scene level3 --size 1920x1080
+cargo run --release -- --screenshot walk.png --scene level2 --hold KeyW --frames 200
+cargo run --release -- --dump-art pasta/    # exporta o atlas e a sprite sheet
 ```
+
+Cenas para `--scene`: `title story level1 level2 level3 level4 dialog pause help clear dead boss puzzle ending`.
+O modo sem janela funciona em qualquer driver Vulkan, inclusive por software (mesa lavapipe).
+
+Os testes incluem: alcançabilidade de todo objetivo a partir do início de cada fase,
+garantia de que espinhos e portão não podem ser contornados, resolução do enigma
+empurrando os blocos de verdade, derrota do chefe com os 4 braseiros até a tela final,
+espectros causando dano e o Clarão dissipando-os, e navegação dos menus.
+
+**Linux:** o som usa ALSA (`sudo apt install libasound2-dev` para compilar). Para compilar
+sem som: `cargo run --release --no-default-features`. Sem dispositivo de áudio, o jogo
+simplesmente roda em silêncio.
