@@ -87,7 +87,11 @@ fn screenshot(args: &[String]) {
         game.settings.dof = false;
     }
     let frames: usize = arg(args, "--frames").and_then(|s| s.parse().ok()).unwrap_or(120);
-    for _ in 0..frames {
+    let advance: usize = arg(args, "--advance").and_then(|s| s.parse().ok()).unwrap_or(0);
+    for f in 0..frames {
+        if advance > 0 && f % advance == advance - 1 {
+            input.pressed.push(KeyCode::Space);
+        }
         game.update(1.0 / 60.0, &input, w as f32 / h as f32);
         input.pressed.clear();
         game.sync_gpu(&mut renderer);

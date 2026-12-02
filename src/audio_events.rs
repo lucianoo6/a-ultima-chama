@@ -22,6 +22,7 @@ pub enum Sfx {
     Thorns,
     Death,
     Step,
+    Wind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

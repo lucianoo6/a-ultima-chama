@@ -34,8 +34,9 @@ Não precisa instalar nada: arte, fases e som estão todos dentro do executável
 cargo run --release
 ```
 
-Publicar uma nova versão: crie uma tag (`git tag v1.1.0 && git push origin v1.1.0`) e o
-GitHub Actions compila Windows, Linux e macOS e anexa os arquivos ao release.
+Publicar uma nova versão: em **Actions → release → Run workflow**, informe a versão
+(ex.: `v1.1.0`); ou crie e envie uma tag (`git tag v1.1.0 && git push origin v1.1.0`).
+O GitHub Actions roda os testes, compila Windows, Linux e macOS e publica o release.
 
 | Controle | Ação |
 |---|---|
@@ -64,6 +65,12 @@ O progresso (fases liberadas e brasas coletadas) é salvo automaticamente em
 | **III · Ruínas de Âmbar** | **Enigma de empurrar blocos**: leve as 3 pedras rúnicas até as Placas do Sol para baixar o portão do templo (os pilares ajudam a "frear" as pedras) | tarde dourada no deserto, areia ao vento |
 | **IV · Cume do Eclipse** | **Chefe final**: o Devorador de Sóis dispara orbes, abre poças de sombra e invoca espectros. Segure Espaço junto a cada um dos 4 braseiros; cada chama o fere. Ao cair, o eclipse se desfaz e o sol nasce | eclipse violeta → amanhecer |
 
+**Cutscenes** feitas no próprio motor, com tarjas de cinema (ESC pula a qualquer momento):
+o prólogo com os lampiões de Sunshade se apagando um a um, a chegada de Lio em cada fase
+num facho de luz, o Círculo do Amanhecer despertando, os espinhos recuando, o portão do
+templo afundando, a subida pelo facho ao concluir cada fase, a aparição do Devorador de
+Sóis e, na vitória, o eclipse se desfazendo até o nascer do sol.
+
 **Minimapa** (canto inferior direito): circular, centrado no herói e girando junto com a câmera.
 Mostra trilhas, água e construções, lampiões apagados (laranja), sementes, braseiros, placas,
 blocos, espectros por perto, o chefe e o portal quando abre. Objetivos fora do alcance
@@ -85,6 +92,7 @@ Extras: 5 **Brasas da Chama** escondidas nas fases I–III, tela de resultados p
 | Oclusores entre a câmera e o herói ficam "vazados" em xadrez (árvores, casas) | `common.wgsl` |
 | Sprites inclinam o topo para *longe* da câmera e ficam de frente para ela (nada de personagem "achatado"); objetos altos como árvores inclinam menos | `camera.rs`, `sprite.wgsl` |
 | Minimapa giratório e tela de controles | `game.rs` (`ui_minimap`, `ui_help`) |
+| Sistema de cutscenes por roteiro (câmera, caminhadas, eventos, diálogos, pular com ESC) | `cutscene.rs` |
 | Superfícies com brilho constante (runas, placas, blocos ativos) | `terrain.wgsl` |
 | Novos tiles (arenito, basalto, runas, placas, chão de floresta, pedra com musgo) e sprites (espectros, chefe 72×88, braseiros, cactos, palmeiras, espinhos, sementes, brasas, herói com lanterna, novos NPCs) | `texture.rs`, `art.rs` |
 | Áreas sólidas, bloqueios dinâmicos e tiles de penhasco por fase | `world.rs` |
@@ -99,7 +107,7 @@ cargo run --release -- --screenshot walk.png --scene level2 --hold KeyW --frames
 cargo run --release -- --dump-art pasta/    # exporta o atlas e a sprite sheet
 ```
 
-Cenas para `--scene`: `title story level1 level2 level3 level4 dialog pause help clear dead boss puzzle ending`.
+Cenas para `--scene`: `title story level1 level2 level3 level4 dialog pause help clear dead boss puzzle ending cut1 cut2 cut3 cut4 victory ascend` (use `--advance 60` para avançar os diálogos das cutscenes).
 O modo sem janela funciona em qualquer driver Vulkan, inclusive por software (mesa lavapipe).
 
 Os testes incluem: alcançabilidade de todo objetivo a partir do início de cada fase,

@@ -19,6 +19,9 @@ use glam::Vec3;
 use std::collections::VecDeque;
 use winit::keyboard::KeyCode;
 
+#[path = "cutscene.rs"]
+mod cutscene;
+
 const MAX_HP: i32 = 4;
 const FLARE_CD: f32 = 2.6;
 const FLARE_R: f32 = 4.6;
@@ -30,7 +33,7 @@ pub struct Settings {
     pub vignette: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Screen {
     Title { sel: usize, levels: bool },
     Story { page: usize },
@@ -59,6 +62,9 @@ struct Hero {
     flare_cd: f32,
     cast: f32,
     step_t: f32,
+    /// 0..1 how high a beam of light has carried the hero (cutscenes)
+    lift: f32,
+    lift_dir: f32,
 }
 
 struct Dialog {
@@ -76,6 +82,8 @@ struct Boss {
     hurt: f32,
     dying: f32,
     pattern: usize,
+    /// 0 = still sealed under the dais, 1 = fully emerged
+    rise: f32,
 }
 
 struct Orb {
@@ -216,6 +224,9 @@ pub struct Game {
     help: bool,
     minimap: bool,
     map_colors: Vec<[f32; 4]>,
+    cutscene: Option<cutscene::Cutscene>,
+    cam_tween: Option<cutscene::CamTween>,
+    bars: f32,
 }
 
 fn confirm(i: &Input) -> bool {
@@ -231,7 +242,7 @@ fn down(i: &Input) -> bool {
 impl Game {
     pub fn new(sheet: SpriteSheet) -> Self {
         let level = levels::build(0, &sheet);
-        let hero = Hero { a: Actor::new("hero", level.spawn.x, level.spawn.z, level.spawn.y, 0.0), hp: MAX_HP, invuln: 0.0, knock: Vec3::ZERO, flare_cd: 0.0, cast: 0.0, step_t: 0.0 };
+        let hero = Hero { a: Actor::new("hero", level.spawn.x, level.spawn.z, level.spawn.y, 0.0), hp: MAX_HP, invuln: 0.0, knock: Vec3::ZERO, flare_cd: 0.0, cast: 0.0, step_t: 0.0, lift: 0.0, lift_dir: 0.0 };
         let mut g = Self {
             camera: Camera::new(16.0 / 9.0),
             render_cam: Camera::new(16.0 / 9.0),
@@ -279,6 +290,9 @@ impl Game {
             help: false,
             minimap: true,
             map_colors: Vec::new(),
+            cutscene: None,
+            cam_tween: None,
+            bars: 0.0,
             level,
             sheet,
         };
@@ -311,16 +325,18 @@ impl Game {
         self.eclipse = lv.sky.eclipse;
         self.portal_open = false;
         self.plates_pressed = 0;
-        self.boss = lv.boss_home.map(|h| Boss { pos: h, home: h, hp: 4, t: 0.0, attack: 3.5, stagger: 0.0, hurt: 0.0, dying: 0.0, pattern: 0 });
+        let rise = if self.skip_intro { 1.0 } else { 0.0 };
+        self.boss = lv.boss_home.map(|h| Boss { pos: h, home: h, hp: 4, t: 0.0, attack: 3.5, stagger: 0.0, hurt: 0.0, dying: 0.0, pattern: 0, rise });
+        self.hero.lift = 0.0;
+        self.hero.lift_dir = 0.0;
+        self.cutscene = None;
+        self.cam_tween = None;
         self.camera = Camera::new(self.camera.aspect);
         self.camera.distance = lv.cam_dist;
         self.camera.pitch = lv.cam_pitch;
         self.camera.target = lv.spawn + Vec3::Y;
-        self.card = if self.skip_intro { 0.0 } else { 4.0 };
+        self.card = 0.0;
         self.dialog = None;
-        if !self.skip_intro && !lv.intro.is_empty() {
-            self.dialog = Some(Dialog { lines: lv.intro.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), shown: 0.0 });
-        }
         self.music = match lv.ambience {
             Ambience::Town => Music::Town,
             Ambience::Forest => Music::Forest,
@@ -414,7 +430,13 @@ impl Game {
 
     fn apply_next(&mut self, n: Next) {
         match n {
-            Next::Level(id) => self.load_level(id),
+            Next::Level(id) => {
+                self.load_level(id);
+                if !self.skip_intro {
+                    let script = self.intro_script();
+                    self.start_cutscene(script, true);
+                }
+            }
             Next::Title => self.enter_title(),
             Next::Story => {
                 self.screen = Screen::Story { page: 0 };
@@ -495,6 +517,8 @@ impl Game {
         self.elapsed += dt;
         self.camera.aspect = aspect;
         self.flash[3] = (self.flash[3] - dt * 2.5).max(0.0);
+        let want_bars = if self.cutscene.is_some() { 1.0 } else { 0.0 };
+        self.bars += (want_bars - self.bars) * (1.0 - (-6.0 * dt).exp());
         self.shake = (self.shake - dt * 2.0).max(0.0);
         if let Some((_, t)) = &mut self.toast {
             *t -= dt;
@@ -758,33 +782,17 @@ impl Game {
                 }
             }
         }
-        self.camera_controls(dt, input);
         self.update_npcs(dt);
-
-        // dialogue freezes the action (and waits for the phase title card)
-        if self.dialog.is_some() && self.card > 0.5 {
-            self.follow_camera(dt);
+        self.tick_background(dt);
+        if self.cutscene.is_some() {
+            self.update_cutscene(dt, input);
             return;
         }
-        if let Some(d) = &mut self.dialog {
-            let before = d.shown as usize;
-            d.shown += dt * 55.0;
-            let len = d.lines.front().map_or(0, |l| l.1.chars().count());
-            if (d.shown as usize) / 3 != before / 3 && (d.shown as usize) < len {
-                self.sfx.push(Sfx::Blip);
-            }
-            if confirm(input) || input.was_pressed(KeyCode::KeyF) {
-                if (d.shown as usize) < len {
-                    d.shown = len as f32;
-                } else {
-                    d.lines.pop_front();
-                    d.shown = 0.0;
-                    self.sfx.push(Sfx::Select);
-                }
-            }
-            if d.lines.is_empty() {
-                self.dialog = None;
-            }
+        self.camera_controls(dt, input);
+
+        // dialogue freezes the action
+        if self.dialog.is_some() {
+            self.tick_dialog(dt, input);
             self.hero.a.moving = false;
             self.follow_camera(dt);
             return;
@@ -808,8 +816,38 @@ impl Game {
         self.update_wisps(dt);
         self.update_puzzle(dt, input);
         self.update_boss(dt);
+        self.animate_world(dt);
         self.update_objectives(dt);
-        self.follow_camera(dt);
+        if self.cam_tween.is_none() {
+            self.follow_camera(dt);
+        }
+    }
+
+    /// World animations that also run during cutscenes (thorns, gate, sliding blocks).
+    fn animate_world(&mut self, dt: f32) {
+        let seeds_done = !self.level.seeds.is_empty() && self.level.seeds.iter().all(|s| s.taken);
+        if let Some(t) = &mut self.level.thorns {
+            if seeds_done && t.open < 1.0 {
+                if t.open == 0.0 {
+                    self.sfx.push(Sfx::Thorns);
+                }
+                t.open = (t.open + dt / 2.0).min(1.0);
+            }
+        }
+        for b in &mut self.level.blocks {
+            b.t = (b.t + dt / 0.28).min(1.0);
+        }
+        if let Some(g) = &mut self.level.gate {
+            if g.open && g.sink < 1.0 {
+                g.sink = (g.sink + dt / 2.6).min(1.0);
+            }
+        }
+        if let Some(g) = &self.level.gate {
+            if g.open && g.sink < 1.0 && self.rng.chance(dt * 30.0) {
+                let c = g.cells[(self.rng.next_u32() as usize) % g.cells.len()];
+                self.dust_burst(Vec3::new(c.0 as f32 + 0.5, 2.1, c.1 as f32 + 0.5), 3, [0.85, 0.72, 0.5]);
+            }
+        }
     }
 
     fn update_npcs(&mut self, dt: f32) {
@@ -1124,6 +1162,8 @@ impl Game {
                 self.orbs.clear();
                 self.pools.clear();
                 self.level.wisps.clear();
+                let sc = self.victory_script();
+                self.start_cutscene(sc, false);
             } else {
                 let left = b.hp;
                 self.toast(format!("O Devorador cambaleia! Braseiros restantes: {left}"));
@@ -1191,6 +1231,8 @@ impl Game {
             self.hero.hp = MAX_HP;
             if n == t {
                 self.toast("As três sementes brilham! Os espinhos do santuário recuam...");
+                let sc = self.thorns_script();
+                self.start_cutscene(sc, false);
             } else {
                 self.toast(format!("Semente de Luz recuperada! {n}/{t}"));
             }
@@ -1278,12 +1320,9 @@ impl Game {
         }
     }
 
-    fn update_puzzle(&mut self, dt: f32, input: &Input) {
+    fn update_puzzle(&mut self, _dt: f32, input: &Input) {
         if self.level.blocks.is_empty() {
             return;
-        }
-        for b in &mut self.level.blocks {
-            b.t = (b.t + dt / 0.28).min(1.0);
         }
         let gate_open = self.level.gate.as_ref().map_or(false, |g| g.open);
         if input.was_pressed(KeyCode::KeyX) && !gate_open {
@@ -1327,21 +1366,14 @@ impl Game {
                 g.open = true;
                 opened_now = true;
             }
-            if g.open && g.sink < 1.0 {
-                g.sink = (g.sink + dt / 2.6).min(1.0);
-            }
         }
         if opened_now {
             self.sfx.push(Sfx::Gate);
             self.shake = 1.2;
             self.toast("O portão do templo se abre!");
             self.flash = [1.0, 0.85, 0.4, 0.3];
-        }
-        if let Some(g) = &self.level.gate {
-            if g.open && g.sink < 1.0 && self.rng.chance(dt * 30.0) {
-                let c = g.cells[(self.rng.next_u32() as usize) % g.cells.len()];
-                self.dust_burst(Vec3::new(c.0 as f32 + 0.5, 2.1, c.1 as f32 + 0.5), 3, [0.85, 0.72, 0.5]);
-            }
+            let sc = self.gate_script();
+            self.start_cutscene(sc, false);
         }
     }
 
@@ -1380,6 +1412,9 @@ impl Game {
                     self.go(Next::Ending);
                 }
             }
+            return;
+        }
+        if b.rise < 1.0 {
             return;
         }
         // hover around the dais
@@ -1475,17 +1510,8 @@ impl Game {
         if self.diorama || self.victory > 0.0 {
             return;
         }
+        let _ = dt;
         let was = self.portal_open;
-        // thorns open when every seed is collected
-        let seeds_done = !self.level.seeds.is_empty() && self.level.seeds.iter().all(|s| s.taken);
-        if let Some(t) = &mut self.level.thorns {
-            if seeds_done && t.open < 1.0 {
-                if t.open == 0.0 {
-                    self.sfx.push(Sfx::Thorns);
-                }
-                t.open = (t.open + dt / 2.0).min(1.0);
-            }
-        }
         self.portal_open = match self.level.id {
             0 => {
                 let (lit, total) = self.lamp_count();
@@ -1497,23 +1523,19 @@ impl Game {
         };
         if self.portal_open && !was {
             self.sfx.push(Sfx::Portal);
-            match self.level.id {
-                0 => {
-                    self.toast("Todos os lampiões brilham! O Círculo do Amanhecer despertou.");
-                    self.say("Mestra Odila", &["(A voz dela ecoa da lanterna) Muito bem, Lio! Agora suba ao Círculo do Amanhecer, no alto do morro ao norte."]);
-                }
-                1 => self.toast("O caminho para o santuário está livre!"),
-                _ => {}
+            if self.level.id == 0 {
+                self.toast("Todos os lampiões brilham! O Círculo do Amanhecer despertou.");
+                let sc = self.circle_script();
+                self.start_cutscene(sc, false);
             }
         }
-        if self.portal_open {
+        if self.portal_open && self.cutscene.is_none() {
             let p = self.level.portal;
             let h = self.hero.a.pos;
             if ((p.x - h.x).powi(2) + (p.z - h.z).powi(2)).sqrt() < 1.1 && (p.y - h.y).abs() < 1.5 {
-                self.level_cleared();
-                self.screen = Screen::Clear;
-                self.flash = [1.0, 0.95, 0.75, 0.8];
-                self.sfx.push(Sfx::Victory);
+                self.hero.a.pos = Vec3::new(p.x, h.y, p.z);
+                let sc = self.ascend_script();
+                self.start_cutscene(sc, false);
             }
         }
     }
@@ -1745,12 +1767,18 @@ impl Game {
         }
         // hero (blinks while invulnerable)
         let show_hero = !matches!(self.screen, Screen::Title { .. } | Screen::Story { .. }) && (self.hero.invuln <= 0.0 || (t * 14.0) as i32 % 2 == 0);
-        if show_hero {
-            let s = if self.hero.cast > 0.0 {
+        let lift = self.hero.lift;
+        if show_hero && lift < 0.96 {
+            let mut s = if self.hero.cast > 0.0 || lift > 0.0 {
                 levels::make_sprite(sheet, &format!("hero_cast_{}", (t * 8.0) as usize % 2), self.hero.a.pos, 15.0, false, [1.0; 3], 1.6, 0.0)
             } else {
                 self.actor_sprite(&self.hero.a, [1.0; 3])
             };
+            if lift > 0.0 {
+                s.pos[1] += lift * lift * 3.5;
+                let k = 1.0 + lift * 2.5;
+                s.tint = [k, k * 0.95, k * 0.8, 1.0];
+            }
             self.out_sprites.push(s);
         }
         for l in &lv.lamps {
@@ -1791,10 +1819,15 @@ impl Game {
             }
         }
         if let Some(b) = &self.boss {
-            if b.dying < 1.0 {
+            if b.dying < 1.0 && b.rise > 0.0 {
                 let f = (b.t * 5.0) as usize % 4;
                 let mut s = levels::make_sprite(sheet, &format!("boss_{f}"), b.pos + Vec3::Y * ((b.t * 1.7).sin() * 0.3), 12.0, false, [1.0; 3], 3.0, 0.0);
                 s.tint[3] = 1.0;
+                if b.rise < 1.0 {
+                    s.pos[1] -= (1.0 - b.rise) * 7.5;
+                    let k = 0.3 + 0.7 * b.rise;
+                    s.tint = [k, k, k, 1.0];
+                }
                 if b.hurt > 0.0 {
                     let k = 1.0 + b.hurt * 6.0;
                     s.tint = [k, k, k, 1.0];
@@ -1879,11 +1912,21 @@ impl Game {
             }
         }
         if let Some(b) = &self.boss {
-            if b.dying < 1.0 {
-                let pulse = 1.0 + (t * 4.0).sin() * 0.15;
-                op.push(ParticleInstance { pos: [b.pos.x, b.pos.y + 3.2, b.pos.z + 0.3], size: 3.0 * pulse, color: [0.7, 0.35, 1.0, 0.7], params: [0.0, 1.0, 2.0, 0.0] });
+            if b.dying < 1.0 && b.rise > 0.3 {
+                let pulse = (1.0 + (t * 4.0).sin() * 0.15) * b.rise;
+                op.push(ParticleInstance { pos: [b.pos.x, b.pos.y + 3.2 - (1.0 - b.rise) * 7.5, b.pos.z + 0.3], size: 3.0 * pulse, color: [0.7, 0.35, 1.0, 0.7], params: [0.0, 1.0, 2.0, 0.0] });
                 op.push(ParticleInstance { pos: [b.pos.x, b.pos.y + 3.5, b.pos.z - 0.3], size: 9.0, color: [0.06, 0.02, 0.1, 0.5], params: [0.0, 0.0, 1.0, 0.0] });
             }
+        }
+        // beam of light carrying the hero
+        if self.hero.lift > 0.0 || self.hero.lift_dir != 0.0 {
+            let hp = self.hero.a.pos;
+            let k = if self.hero.lift_dir < 0.0 { self.hero.lift.max(0.3) } else { 0.4 + self.hero.lift * 0.6 };
+            for i in 0..14 {
+                let y = i as f32 * 0.9;
+                op.push(ParticleInstance { pos: [hp.x, hp.y + y, hp.z], size: 1.8 - i as f32 * 0.05, color: [1.0, 0.88, 0.55, 0.5 * k], params: [0.0, 1.0, 2.2, 0.0] });
+            }
+            op.push(ParticleInstance { pos: [hp.x, hp.y + 0.1, hp.z], size: 3.5, color: [1.0, 0.85, 0.5, 0.5 * k], params: [0.0, 1.0, 2.0, 0.0] });
         }
         // hero lantern glow
         if show_hero {
@@ -1921,8 +1964,8 @@ impl Game {
             }
         }
         if let Some(b) = &self.boss {
-            if b.dying < 1.0 {
-                ol.push(PointLight { pos: b.pos + Vec3::Y * 3.2 + Vec3::Z, radius: 12.0, color: Vec3::new(0.7, 0.3, 1.0), intensity: 2.0 + (t * 4.0).sin() * 0.4 });
+            if b.dying < 1.0 && b.rise > 0.0 {
+                ol.push(PointLight { pos: b.pos + Vec3::Y * 3.2 + Vec3::Z, radius: 12.0, color: Vec3::new(0.7, 0.3, 1.0), intensity: (2.0 + (t * 4.0).sin() * 0.4) * b.rise });
             }
         }
         if self.portal_open {
@@ -1990,6 +2033,7 @@ impl Game {
         match screen {
             Screen::Title { sel, levels } => self.ui_title(sel, levels),
             Screen::Story { page } => self.ui_story(page),
+            Screen::Playing if self.cutscene.is_some() => self.ui_cinema(),
             Screen::Playing => self.ui_hud(),
             Screen::Paused { sel } => {
                 self.ui_hud();
@@ -2141,7 +2185,7 @@ impl Game {
         }
         // boss bar
         if let Some(b) = &self.boss {
-            if b.dying <= 0.0 {
+            if b.dying <= 0.0 && b.rise >= 1.0 {
                 let bw = w * 0.4;
                 let (bx, by) = (w * 0.5 - bw * 0.5, h - 30.0 * s);
                 ui.text_center(w * 0.5, by - ui.line_h(1.0) - 2.0 * s, "O DEVORADOR DE SÓIS", 1.0, [0.85, 0.65, 1.0, 1.0]);
@@ -2200,8 +2244,45 @@ impl Game {
             ui.text_center(w * 0.5, cy, &format!("FASE {} · {}", ["I", "II", "III", "IV"][lv_id], name), 3.0, ui::with_alpha(ui::GOLD, a));
             ui.text_center(w * 0.5, cy + ui.line_h(3.0) + 2.0 * s, sub, 1.2, ui::with_alpha([0.95, 0.9, 0.82, 1.0], a));
         }
+        // control hint during the first seconds of the first phase
+        if lv_id == 0 && self.level_time < 25.0 && self.dialog.is_none() {
+            let hint = "WASD mover · SHIFT correr · ESPAÇO interagir · Q/E girar câmera · H todos os controles";
+            ui.text_center(w * 0.5, h - 16.0 * s, hint, 1.0, ui::with_alpha(ui::DIM, ((25.0 - self.level_time) / 3.0).min(1.0)));
+        }
+        let bars = self.bars;
+        if bars > 0.01 {
+            self.ui_bars(bars);
+        }
+        if self.dialog.is_none() {
+            self.ui_minimap();
+        }
+        self.ui_dialog();
+    }
+
+    fn ui_bars(&mut self, k: f32) {
+        let ui = &mut self.ui;
+        let bh = ui.h * 0.11 * k;
+        ui.rect(0.0, 0.0, ui.w, bh, [0.0, 0.0, 0.0, 1.0]);
+        ui.rect(0.0, ui.h - bh, ui.w, bh, [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    /// Cutscene overlay: cinema bars, dialogue and the skip hint.
+    fn ui_cinema(&mut self) {
+        let k = self.bars;
+        self.ui_bars(k);
+        let ui = &mut self.ui;
+        let (w, s) = (ui.w, ui.scale);
+        let a = k * if (self.elapsed * 1.5) as i32 % 2 == 0 { 0.9 } else { 0.6 };
+        let t = "ESC pular";
+        ui.text_sh(w - 8.0 * s - ui.measure(t, 1.0), 6.0 * s, t, 1.0, ui::with_alpha(ui::DIM, a));
+        self.ui_dialog();
+    }
+
+    fn ui_dialog(&mut self) {
+        let ui = &mut self.ui;
+        let (w, h, s) = (ui.w, ui.h, ui.scale);
         // dialogue box
-        if let Some(d) = self.dialog.as_ref().filter(|_| self.card <= 0.5) {
+        if let Some(d) = self.dialog.as_ref() {
             if let Some((who, txt)) = d.lines.front() {
                 let bw = (w * 0.72).min(560.0 * s);
                 let bx = w * 0.5 - bw * 0.5;
@@ -2225,14 +2306,6 @@ impl Game {
                     ui.text(bx + bw - 14.0 * s, by + bh - 12.0 * s, "▶", 1.0, ui::GOLD);
                 }
             }
-        }
-        // control hint during the first seconds of the first phase
-        if lv_id == 0 && self.level_time < 25.0 && self.dialog.is_none() {
-            let hint = "WASD mover · SHIFT correr · ESPAÇO interagir · Q/E girar câmera · H todos os controles";
-            ui.text_center(w * 0.5, h - 16.0 * s, hint, 1.0, ui::with_alpha(ui::DIM, ((25.0 - self.level_time) / 3.0).min(1.0)));
-        }
-        if self.dialog.is_none() || self.card > 0.5 {
-            self.ui_minimap();
         }
     }
 
@@ -2282,7 +2355,7 @@ impl Game {
             }
         }
         if let Some(b) = &self.boss {
-            if b.dying <= 0.0 {
+            if b.dying <= 0.0 && b.rise >= 1.0 {
                 marks.push((b.pos, [0.8, 0.35, 1.0, pulse], 5.0, true));
             }
         }
@@ -2542,6 +2615,39 @@ impl Game {
                 self.load_level(0);
                 self.card = 0.0;
             }
+            s if s.starts_with("cut") => {
+                // cutN: phase N intro cutscene, played from the start
+                let id: usize = s[3..].parse().unwrap_or(1);
+                self.skip_intro = false;
+                self.apply_next(Next::Level(id.saturating_sub(1).min(LEVEL_COUNT - 1)));
+                self.fade = 0.0;
+                self.next = None;
+                return;
+            }
+            "victory" => {
+                self.load_level(3);
+                for i in 0..3 {
+                    self.level.braziers[i].lit = true;
+                }
+                if let Some(b) = &mut self.boss {
+                    b.hp = 1;
+                }
+                self.hero.a.pos = self.level.braziers[3].pos + Vec3::new(0.0, 0.0, 1.0);
+                self.level.braziers[3].lit = true;
+                self.ignite_brazier(3);
+            }
+            "ascend" => {
+                self.load_level(2);
+                if let Some(g) = &mut self.level.gate {
+                    g.open = true;
+                    g.sink = 1.0;
+                }
+                self.portal_open = true;
+                let p = self.level.portal;
+                self.hero.a.pos = Vec3::new(p.x, 4.0, p.z + 0.2);
+                let sc = self.ascend_script();
+                self.start_cutscene(sc, false);
+            }
             "help" => {
                 self.load_level(1);
                 self.help = true;
@@ -2657,6 +2763,22 @@ mod tests {
         step(g, &Input::default(), 30);
     }
 
+    /// Let a running cutscene play out, tapping Space to advance dialogue.
+    fn watch(g: &mut Game) {
+        for f in 0..60 * 90 {
+            if g.cutscene.is_none() {
+                break;
+            }
+            let mut i = Input::default();
+            if f % 30 == 29 {
+                i.pressed.push(KeyCode::Space);
+            }
+            step(g, &i, 1);
+        }
+        assert!(g.cutscene.is_none(), "cutscene never finished");
+        step(g, &Input::default(), 2);
+    }
+
     fn teleport(g: &mut Game, x: f32, z: f32) {
         let y = g.level.world.height_at(x, z);
         g.hero.a.pos = Vec3::new(x, y, z);
@@ -2675,10 +2797,13 @@ mod tests {
         assert_eq!(g.lamp_count().0, g.lamp_count().1);
         step(&mut g, &Input::default(), 5);
         assert!(g.portal_open);
-        g.dialog = None;
+        assert!(g.cutscene.is_some(), "the stone circle awakening should be shown");
+        watch(&mut g);
         let p = g.level.portal;
         teleport(&mut g, p.x, p.z + 0.3);
         step(&mut g, &Input::default(), 3);
+        assert!(g.cutscene.is_some(), "Lio should rise in the beam of light");
+        watch(&mut g);
         assert!(matches!(g.screen, Screen::Clear));
         assert!(g.save.unlocked >= 2);
     }
@@ -2693,7 +2818,8 @@ mod tests {
             teleport(&mut g, p.x + 0.8, p.z + 0.6);
             step(&mut g, &Input::default(), 2);
         }
-        step(&mut g, &Input::default(), 200);
+        assert!(g.cutscene.is_some(), "the thorns cutscene should play");
+        watch(&mut g);
         assert!(g.level.thorns.as_ref().unwrap().open >= 1.0);
         assert!(g.portal_open);
     }
@@ -2721,13 +2847,15 @@ mod tests {
         teleport(&mut g, 24.4, 29.5);
         hold_until(&mut g, KeyCode::KeyD, 900, |g| cell(g, 2) == (28, 29));
         assert_eq!(cell(&g, 2), (28, 29));
-        step(&mut g, &Input::default(), 240);
+        step(&mut g, &Input::default(), 20);
         assert_eq!(g.plates_pressed, 3);
+        watch(&mut g);
         assert!(g.level.gate.as_ref().unwrap().open);
         assert!(g.portal_open);
         // walk through the opened gate up to the temple
         teleport(&mut g, 28.5, 21.0);
-        hold_until(&mut g, KeyCode::KeyW, 600, |g| matches!(g.screen, Screen::Clear));
+        hold_until(&mut g, KeyCode::KeyW, 600, |g| g.cutscene.is_some() || matches!(g.screen, Screen::Clear));
+        watch(&mut g);
         assert!(matches!(g.screen, Screen::Clear), "hero stopped at {:?}", g.hero.a.pos);
     }
 
@@ -2819,6 +2947,44 @@ mod tests {
     }
 
     #[test]
+    fn every_intro_cutscene_plays_and_returns_control() {
+        for id in 0..LEVEL_COUNT {
+            let mut g = Game::new(crate::texture::build_sprite_sheet());
+            g.apply_next(Next::Level(id));
+            assert!(g.cutscene.is_some(), "phase {id} has an intro");
+            watch(&mut g);
+            assert_eq!(g.screen, Screen::Playing);
+            assert!(g.card > 0.0, "phase title appears when control returns");
+            assert!(g.hero.lift <= 0.0, "hero landed");
+            if let Some(b) = &g.boss {
+                assert!(b.rise >= 1.0, "the boss emerged");
+            }
+            if id == 0 {
+                assert!(g.level.lamps.iter().all(|l| !l.lit));
+                let odila = g.level.npcs[0].actor.pos;
+                assert!((odila - g.level.spawn).length() < 1.6, "Odila walked up to Lio");
+            }
+            // the player can move afterwards
+            let before = g.hero.a.pos;
+            let mut i = Input::default();
+            i.held.insert(KeyCode::KeyW);
+            step(&mut g, &i, 30);
+            assert!((g.hero.a.pos - before).length() > 0.5, "phase {id}: no control after the intro");
+        }
+    }
+
+    #[test]
+    fn skipping_the_boss_intro_still_raises_the_boss() {
+        let mut g = Game::new(crate::texture::build_sprite_sheet());
+        g.apply_next(Next::Level(3));
+        step(&mut g, &Input::default(), 10);
+        press(&mut g, KeyCode::Escape);
+        assert!(g.cutscene.is_none());
+        assert!(g.boss.as_ref().unwrap().rise >= 1.0);
+        assert!(g.hero.lift <= 0.0);
+    }
+
+    #[test]
     fn menus_navigate() {
         let mut g = Game::new(crate::texture::build_sprite_sheet());
         step(&mut g, &Input::default(), 60);
@@ -2832,10 +2998,11 @@ mod tests {
         step(&mut g, &Input::default(), 90);
         assert!(matches!(g.screen, Screen::Playing));
         assert_eq!(g.level.id, 0);
-        assert!(g.dialog.is_some(), "intro dialogue should start");
-        press(&mut g, KeyCode::Escape);
-        // dialog swallows Escape? no - pause only outside dialogue
-        g.dialog = None;
+        assert!(g.cutscene.is_some(), "the prologue cutscene should start");
+        press(&mut g, KeyCode::Escape); // skips the cutscene
+        assert!(g.cutscene.is_none());
+        assert!(g.level.lamps.iter().all(|l| !l.lit), "skipping still puts the lamps out");
+        assert_eq!(g.screen, Screen::Playing);
         press(&mut g, KeyCode::Escape);
         assert!(matches!(g.screen, Screen::Paused { .. }));
         press(&mut g, KeyCode::Escape);

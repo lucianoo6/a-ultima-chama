@@ -118,6 +118,7 @@ fn sfx_voices(s: Sfx) -> Vec<Voice> {
         Sfx::BossHit => vec![v(Noise, 1500.0, 80.0, 0.8, 0.2), v(Saw, 160.0, 40.0, 0.9, 0.18), v(Sine, midi(84), midi(84), 0.6, 0.08)],
         Sfx::BossRoar => vec![v(Saw, 90.0, 45.0, 1.4, 0.16).att(0.2), v(Noise, 300.0, 80.0, 1.3, 0.14).att(0.3), v(Saw, 95.0, 44.0, 1.4, 0.12).att(0.25)],
         Sfx::Orb => vec![v(Sine, 500.0, 180.0, 0.35, 0.1), v(Tri, 520.0, 190.0, 0.35, 0.06)],
+        Sfx::Wind => vec![v(Noise, 400.0, 1800.0, 1.4, 0.09).att(0.5), v(Sine, midi(55), midi(50), 1.2, 0.04).att(0.4)],
         Sfx::Pool => vec![v(Noise, 200.0, 400.0, 1.2, 0.08).att(0.8)],
         Sfx::Victory => {
             let mut out = Vec::new();
