@@ -14,6 +14,9 @@ pub fn fx() -> String {
 pub fn post() -> String {
     include_str!("shaders/post.wgsl").to_string()
 }
+pub fn ui() -> String {
+    include_str!("shaders/ui.wgsl").to_string()
+}
 
 #[cfg(test)]
 mod tests {
@@ -32,5 +35,6 @@ mod tests {
         validate("sprite", &sprite());
         validate("fx", &fx());
         validate("post", &post());
+        validate("ui", &ui());
     }
 }

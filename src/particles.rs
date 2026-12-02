@@ -3,7 +3,6 @@
 //! and opaque-ish (smoke, leaves, dust) particles.
 
 use crate::renderer::ParticleInstance;
-use crate::util::Rng;
 use glam::Vec3;
 
 #[derive(Clone, Copy)]
@@ -26,12 +25,11 @@ pub struct Particle {
 
 pub struct ParticleSystem {
     pub list: Vec<Particle>,
-    pub rng: Rng,
 }
 
 impl ParticleSystem {
     pub fn new() -> Self {
-        Self { list: Vec::with_capacity(2048), rng: Rng::new(0xBEEF) }
+        Self { list: Vec::with_capacity(2048) }
     }
 
     pub fn spawn(&mut self, p: Particle) {

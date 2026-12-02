@@ -7,7 +7,8 @@ struct Post {
     fx: vec4<f32>,          // x bloom intensity, y vignette, z exposure, w saturation
     grade: vec4<f32>,       // rgb tint, w contrast
     misc: vec4<f32>,        // x time, y near, z far, w bloom threshold
-    flags: vec4<f32>,       // x dof on, y bloom on
+    flags: vec4<f32>,       // x dof on, y bloom on, z fade to black
+    flash: vec4<f32>,       // rgb flash colour, w amount
 };
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;
@@ -148,6 +149,10 @@ fn fs_composite(in: VOut) -> @location(0) vec4<f32> {
     col = pow(max(col, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     col = (col - vec3<f32>(0.5)) * P.grade.w + vec3<f32>(0.5);
     col = pow(max(col, vec3<f32>(0.0)), vec3<f32>(2.2));
+
+    // screen flash (damage / bursts of light) and fade to black
+    col = mix(col, P.flash.rgb, clamp(P.flash.w, 0.0, 1.0));
+    col = col * (1.0 - clamp(P.flags.z, 0.0, 1.0));
 
     // dither against banding in the smooth gradients
     let nz = hash21(in.pos.xy + vec2<f32>(P.misc.x * 13.0, 0.0)) - 0.5;

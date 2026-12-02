@@ -8,6 +8,7 @@ use glam::Vec3;
 
 pub const WATER_LEVEL: f32 = 1.75;
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Surface {
     Grass,
@@ -18,6 +19,11 @@ pub enum Surface {
     Stone,
     Plank,
     Dirt,
+    SandFloor,
+    DarkFloor,
+    Rune,
+    Plate,
+    Forest,
 }
 
 fn top_tile(s: Surface) -> usize {
@@ -30,6 +36,11 @@ fn top_tile(s: Surface) -> usize {
         Surface::Stone => STONE,
         Surface::Plank => PLANK,
         Surface::Dirt => DIRT,
+        Surface::SandFloor => SAND_FLOOR,
+        Surface::DarkFloor => DARK_FLOOR,
+        Surface::Rune => RUNE,
+        Surface::Plate => PLATE,
+        Surface::Forest => FOREST_FLOOR,
     }
 }
 
@@ -41,6 +52,9 @@ fn side_tile_top(s: Surface) -> usize {
         Surface::Cobble => STONE_BRICK,
         Surface::Stone => STONE,
         Surface::Plank => LOG,
+        Surface::SandFloor | Surface::Plate => SANDSTONE,
+        Surface::DarkFloor | Surface::Rune => DARK_STONE,
+        Surface::Forest => GRASS_SIDE,
     }
 }
 
@@ -53,6 +67,13 @@ pub struct World {
     pub blockers: Vec<[f32; 4]>,
     /// Hand-built structures (houses, towers...) appended to the terrain mesh.
     pub structures: MeshBuilder,
+    /// Cells that cannot be walked on (dense forest, deep ruins...).
+    pub solid: Vec<bool>,
+    /// Blockers that change at runtime (pushable blocks, gates); rebuilt by the game.
+    pub dyn_blockers: Vec<[f32; 4]>,
+    /// Tile used for tall cliff faces and for 1-high earth steps.
+    pub cliff_tile: usize,
+    pub step_tile: usize,
 }
 
 impl World {
@@ -64,6 +85,10 @@ impl World {
             surface: vec![Surface::Grass; w * d],
             blockers: Vec::new(),
             structures: MeshBuilder::default(),
+            solid: vec![false; w * d],
+            dyn_blockers: Vec::new(),
+            cliff_tile: STONE,
+            step_tile: DIRT,
         }
     }
 
@@ -93,13 +118,10 @@ impl World {
         self.h(x.floor() as i32, z.floor() as i32).unwrap_or(0) as f32
     }
 
-    pub fn add_blocker(&mut self, min_x: f32, min_z: f32, max_x: f32, max_z: f32) {
-        self.blockers.push([min_x, min_z, max_x, max_z]);
-    }
-
     fn blocked_by_object(&self, x: f32, z: f32, r: f32) -> bool {
         self.blockers
             .iter()
+            .chain(self.dyn_blockers.iter())
             .any(|b| x > b[0] - r && x < b[2] + r && z > b[1] - r && z < b[3] + r)
     }
 
@@ -108,7 +130,8 @@ impl World {
         for (ox, oz) in [(-r, -r), (r, -r), (-r, r), (r, r)] {
             match self.h((x + ox).floor() as i32, (z + oz).floor() as i32) {
                 Some(h) => {
-                    if h < 2 || (h as f32 - from_h).abs() > 1.01 {
+                    let (cx, cz) = ((x + ox).floor() as usize, (z + oz).floor() as usize);
+                    if h < 2 || (h as f32 - from_h).abs() > 1.01 || self.solid[self.idx(cx, cz)] {
                         return false;
                     }
                 }
@@ -153,9 +176,11 @@ impl World {
                     Vec3::new(xf, hv, zf + 1.0),
                 ];
                 let a = [ao(0, 0), ao(1, 0), ao(1, 1), ao(0, 1)];
-                let tint = a.map(|v| [v * jitter, v * jitter, v * jitter, 0.0]);
+                let glow = if s == Surface::Rune { 1.9 } else { 0.0 };
+                let tint = a.map(|v| [v * jitter, v * jitter, v * jitter, glow]);
                 let rot = match s {
                     Surface::Plank | Surface::Cobble => ((rnd >> 9) as usize % 2) * 2 * (s == Surface::Cobble) as usize,
+                    Surface::Plate | Surface::Rune => 0,
                     _ => (rnd >> 9) as usize % 4,
                 };
                 mb.quad(p, Vec3::Y, top_tile(s), tint, rot);
@@ -172,9 +197,9 @@ impl World {
                         let tile = if lvl == h - 1 {
                             side_tile_top(s)
                         } else if h - nh >= 2 || nh == -4 {
-                            STONE
+                            self.cliff_tile
                         } else {
-                            DIRT
+                            self.step_tile
                         };
                         let (q, n) = match (dx, dz) {
                             (1, 0) => ([Vec3::new(xf + 1.0, y0, zf + 1.0), Vec3::new(xf + 1.0, y0, zf), Vec3::new(xf + 1.0, y0 + 1.0, zf), Vec3::new(xf + 1.0, y0 + 1.0, zf + 1.0)], Vec3::X),

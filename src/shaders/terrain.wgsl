@@ -39,10 +39,16 @@ fn fs_terrain(in: TOut) -> @location(0) vec4<f32> {
     let t = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0);
     let albedo = t.rgb * in.tint.rgb;
     let n = normalize(in.normal);
+    if (in.world.y > G.focus.y + 1.6 && occludes_hero(in.world, in.clip)) {
+        discard;
+    }
     let shadow_pos = in.world + n * 0.07;
     var col = shade(albedo, n, in.world, shadow_pos, 0.0);
     // Lit windows: the atlas alpha is an emissive mask, tint.w selects window faces.
-    col = col + t.rgb * t.a * in.tint.w * (0.15 + 3.2 * G.params.z);
+    // tint.w in (0,1] = window (brighter at night); > 1 = constant glow (runes, plates)
+    let win = min(in.tint.w, 1.0);
+    let cst = max(in.tint.w - 1.0, 0.0);
+    col = col + t.rgb * t.a * (win * (0.15 + 3.2 * G.params.z) + cst * 1.8);
     col = apply_fog(col, in.world);
     return vec4<f32>(col, 1.0);
 }

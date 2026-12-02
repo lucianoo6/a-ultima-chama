@@ -41,7 +41,13 @@ fn fs_sky(in: FsOut) -> @location(0) vec4<f32> {
 
     // sun / moon disc and glow
     let sd = max(dot(dir, normalize(G.sun_dir.xyz)), 0.0);
-    col = col + G.sun_color.rgb * (pow(sd, 48.0) * 0.35 + pow(sd, 1800.0) * 14.0);
+    let ecl = G.extra.x;
+    col = col + G.sun_color.rgb * (pow(sd, 48.0) * 0.35 + pow(sd, 1800.0) * 14.0) * (1.0 - ecl);
+    // eclipse: a black disc wrapped in a violet corona
+    let ang = acos(clamp(dot(dir, normalize(G.sun_dir.xyz)), -1.0, 1.0));
+    let ring = exp(-pow((ang - 0.06) * 60.0, 2.0)) * 6.0 + exp(-max(ang - 0.06, 0.0) * 14.0) * 0.6;
+    col = mix(col, vec3<f32>(0.01, 0.0, 0.02), ecl * step(ang, 0.06));
+    col = col + vec3<f32>(0.75, 0.35, 1.0) * ring * ecl * step(0.06, ang);
 
     // stars
     let sp = floor(dir * 450.0);

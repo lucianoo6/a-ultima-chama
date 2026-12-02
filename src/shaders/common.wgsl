@@ -19,6 +19,8 @@ struct Globals {
     horizon_color: vec4<f32>,    // rgb, w fog density
     zenith_color: vec4<f32>,
     params: vec4<f32>,           // x shadow texel, y light count, z night factor, w shadow strength
+    extra: vec4<f32>,            // x eclipse amount, y aspect
+    focus: vec4<f32>,            // xyz hero position, w = 1 to see-through occluders
     lights: array<PointLight, 16>,
 };
 
@@ -74,6 +76,24 @@ fn shade(albedo: vec3<f32>, n: vec3<f32>, world: vec3<f32>, shadow_pos: vec3<f32
     let sun = G.sun_color.rgb * G.sun_dir.w * ndl * sh;
     let pl = point_light_sum(n, world, wrap);
     return albedo * (hemi + sun + pl);
+}
+
+// Dithered see-through for geometry standing between the camera and the hero.
+fn occludes_hero(world: vec3<f32>, frag: vec4<f32>) -> bool {
+    if (G.focus.w < 0.5) {
+        return false;
+    }
+    let hp = G.view_proj * vec4<f32>(G.focus.xyz + vec3<f32>(0.0, 0.9, 0.0), 1.0);
+    let fp = G.view_proj * vec4<f32>(world, 1.0);
+    if (fp.w > hp.w - 0.8 || world.y < G.focus.y + 0.25) {
+        return false;
+    }
+    let d = (fp.xy / fp.w - hp.xy / hp.w) * vec2<f32>(G.extra.y, 1.0);
+    if (length(d) > 0.2) {
+        return false;
+    }
+    let p = vec2<u32>(frag.xy);
+    return ((p.x + p.y) % 2u) == 0u;
 }
 
 fn apply_fog(col: vec3<f32>, world: vec3<f32>) -> vec3<f32> {

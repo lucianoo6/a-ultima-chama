@@ -50,7 +50,7 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, inst: SIn) -> SOut {
 @fragment
 fn fs_sprite(in: SOut) -> @location(0) vec4<f32> {
     let t = textureSampleLevel(sprite_tex, sprite_samp, in.uv, 0.0);
-    if (t.a < 0.9) {
+    if (t.a < 0.9 || occludes_hero(in.world, in.clip)) {
         discard;
     }
     let em = select(0.0, 1.0, t.a < 0.999);

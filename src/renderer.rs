@@ -11,6 +11,7 @@ use crate::gfx::Gfx;
 use crate::mesh::{MeshBuilder, Vertex};
 use crate::sky::SkyState;
 use crate::texture::SpriteSheet;
+use crate::ui::UiVertex;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
@@ -21,6 +22,9 @@ pub const SHADOW_SIZE: u32 = 4096;
 pub const MAX_LIGHTS: usize = 16;
 const MAX_SPRITES: usize = 8192;
 const MAX_PARTICLES: usize = 8192;
+const MAX_UI_VERTS: usize = 120_000;
+const MAX_DYN_VERTS: usize = 65_536;
+const MAX_DYN_INDICES: usize = 98_304;
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -74,6 +78,8 @@ struct Globals {
     horizon_color: [f32; 4],
     zenith_color: [f32; 4],
     params: [f32; 4],
+    extra: [f32; 4],
+    focus: [f32; 4],
     lights: [GpuLight; MAX_LIGHTS],
 }
 
@@ -86,6 +92,7 @@ struct PostParams {
     grade: [f32; 4],
     misc: [f32; 4],
     flags: [f32; 4],
+    flash: [f32; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +114,18 @@ pub struct FrameData<'a> {
     pub sprites: &'a [SpriteInstance],
     pub particles: &'a [ParticleInstance],
     pub post: PostSettings,
+    /// 0..1 how much the sky/sun is swallowed by the eclipse
+    pub eclipse: f32,
+    /// 0 = clear, 1 = black
+    pub fade: f32,
+    /// rgb + amount of a full-screen colour flash (damage, light bursts)
+    pub flash: [f32; 4],
+    pub ui: &'a [UiVertex],
+    /// centre and half extent of the playable world (for the shadow map box)
+    pub world_center: Vec3,
+    pub world_radius: f32,
+    /// hero position: geometry in front of it becomes see-through
+    pub focus: Option<Vec3>,
 }
 
 struct GpuMesh {
@@ -159,6 +178,13 @@ pub struct Renderer {
     post_sampler: wgpu::Sampler,
     terrain: GpuMesh,
     water: GpuMesh,
+    dyn_vb: wgpu::Buffer,
+    dyn_ib: wgpu::Buffer,
+    dyn_count: u32,
+    ui_buf: wgpu::Buffer,
+    ui_uniform: wgpu::Buffer,
+    ui_bg: wgpu::BindGroup,
+    p_ui: wgpu::RenderPipeline,
     sprite_buf: wgpu::Buffer,
     particle_buf: wgpu::Buffer,
     p_terrain: wgpu::RenderPipeline,
@@ -377,6 +403,36 @@ impl Renderer {
         let p_blur_v = post_pipe("blur_v", "fs_blur_v", HDR);
         let p_composite = post_pipe("composite", "fs_composite", gfx.config.format);
 
+        // ---- UI overlay (drawn straight onto the output after the composite)
+        let ui_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ui"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX),
+                wgpu::BindGroupLayoutEntry { binding: 1, ..tex_entry(0, false) },
+                wgpu::BindGroupLayoutEntry { binding: 2, ..sampler_entry(0, false) },
+            ],
+        });
+        let m_ui = sm("ui", crate::shaders::ui());
+        let ui_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
+        let p_ui = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ui"),
+            layout: Some(&pl("l_ui", &[&ui_bgl])),
+            vertex: wgpu::VertexState {
+                module: &m_ui,
+                entry_point: "vs_ui",
+                buffers: &[wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<UiVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ui_attrs }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &m_ui,
+                entry_point: "fs_ui",
+                targets: &[Some(wgpu::ColorTargetState { format: gfx.config.format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+
         // ---- buffers / textures
         let ubuf = |label: &str, size: usize| {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
@@ -442,6 +498,38 @@ impl Renderer {
             ..Default::default()
         });
 
+        let font = crate::ui::Font::new();
+        let font_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("font"),
+            size: wgpu::Extent3d { width: crate::ui::ATLAS_W as u32, height: crate::ui::ATLAS_H as u32, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gfx.queue.write_texture(
+            wgpu::ImageCopyTexture { texture: &font_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &font.rgba,
+            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4 * crate::ui::ATLAS_W as u32), rows_per_image: None },
+            wgpu::Extent3d { width: crate::ui::ATLAS_W as u32, height: crate::ui::ATLAS_H as u32, depth_or_array_layers: 1 },
+        );
+        let font_view = font_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let ui_uniform = ubuf("ui uniform", 16);
+        let ui_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui bg"),
+            layout: &ui_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ui_uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&font_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&nearest) },
+            ],
+        });
+        let ui_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("ui verts"), size: (MAX_UI_VERTS * std::mem::size_of::<UiVertex>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let dyn_vb = device.create_buffer(&wgpu::BufferDescriptor { label: Some("dyn vb"), size: (MAX_DYN_VERTS * std::mem::size_of::<Vertex>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let dyn_ib = device.create_buffer(&wgpu::BufferDescriptor { label: Some("dyn ib"), size: (MAX_DYN_INDICES * 4) as u64, usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+
         let terrain_gpu = GpuMesh::new(device, terrain, "terrain");
         let water_gpu = GpuMesh::new(device, water, "water");
         let sprite_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sprites"), size: (MAX_SPRITES * std::mem::size_of::<SpriteInstance>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -451,7 +539,7 @@ impl Renderer {
 
         Self {
             gfx, globals_buf, shadow_globals_buf, post_buf, globals_bg, shadow_globals_bg, terrain_tex_bg, sprite_tex_bg, shadow_bg, shadow_view,
-            post_bgl, post_sampler, terrain: terrain_gpu, water: water_gpu, sprite_buf, particle_buf,
+            post_bgl, post_sampler, terrain: terrain_gpu, water: water_gpu, dyn_vb, dyn_ib, dyn_count: 0, ui_buf, ui_uniform, ui_bg, p_ui, sprite_buf, particle_buf,
             p_terrain, p_terrain_shadow, p_water, p_sprite, p_sprite_shadow, p_particle, p_sky, p_bright, p_blur_h, p_blur_v, p_composite, targets,
         }
     }
@@ -506,6 +594,26 @@ impl Renderer {
         self.targets = Self::make_targets(&self.gfx.device, &self.gfx.config, &self.post_bgl, &self.post_sampler, &self.post_buf);
     }
 
+    /// Swap the static world geometry (used when a new level is loaded).
+    pub fn set_world(&mut self, terrain: &MeshBuilder, water: &MeshBuilder) {
+        self.terrain = GpuMesh::new(&self.gfx.device, terrain, "terrain");
+        self.water = GpuMesh::new(&self.gfx.device, water, "water");
+    }
+
+    /// Upload the small per-level dynamic mesh (moving blocks, gates...).
+    pub fn set_dynamic(&mut self, mb: &MeshBuilder) {
+        let nv = mb.vertices.len().min(MAX_DYN_VERTS);
+        let ni = mb.indices.len().min(MAX_DYN_INDICES);
+        if nv < mb.vertices.len() || ni < mb.indices.len() {
+            log::warn!("dynamic mesh truncated");
+        }
+        if ni > 0 {
+            self.gfx.queue.write_buffer(&self.dyn_vb, 0, bytemuck::cast_slice(&mb.vertices[..nv]));
+            self.gfx.queue.write_buffer(&self.dyn_ib, 0, bytemuck::cast_slice(&mb.indices[..ni]));
+        }
+        self.dyn_count = if nv < mb.vertices.len() { 0 } else { ni as u32 };
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.gfx.config.width, self.gfx.config.height)
     }
@@ -544,6 +652,11 @@ impl Renderer {
             horizon_color: v4(sky.horizon, sky.fog_density),
             zenith_color: v4(sky.zenith, 0.0),
             params: [1.0 / SHADOW_SIZE as f32, count as f32, sky.night, if f.post.shadows { 1.0 } else { 0.0 }],
+            extra: [f.eclipse, cam.aspect, 0.0, 0.0],
+            focus: match (f.focus, shadow_pass) {
+                (Some(p), false) => [p.x, p.y, p.z, 1.0],
+                _ => [0.0; 4],
+            },
             lights,
         }
     }
@@ -553,9 +666,10 @@ impl Renderer {
         let (w, h) = self.size();
 
         // light matrix: orthographic box around the world, looking along the sun direction
-        let center = Vec3::new(26.0, 2.0, 26.0);
-        let eye = center + f.sky.sun_dir * 90.0;
-        let light_vp = Mat4::orthographic_rh(-46.0, 46.0, -46.0, 46.0, 30.0, 150.0) * Mat4::look_at_rh(eye, center, Vec3::Y);
+        let center = f.world_center;
+        let r = f.world_radius;
+        let eye = center + f.sky.sun_dir * (r * 2.0 + 20.0);
+        let light_vp = Mat4::orthographic_rh(-r, r, -r, r, 5.0, r * 4.0 + 40.0) * Mat4::look_at_rh(eye, center, Vec3::Y);
 
         q.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&self.build_globals(f, false, light_vp)));
         q.write_buffer(&self.shadow_globals_buf, 0, bytemuck::bytes_of(&self.build_globals(f, true, light_vp)));
@@ -563,6 +677,11 @@ impl Renderer {
         let np = f.particles.len().min(MAX_PARTICLES);
         q.write_buffer(&self.sprite_buf, 0, bytemuck::cast_slice(&f.sprites[..ns]));
         q.write_buffer(&self.particle_buf, 0, bytemuck::cast_slice(&f.particles[..np]));
+        let nu = f.ui.len().min(MAX_UI_VERTS) / 3 * 3;
+        if nu > 0 {
+            q.write_buffer(&self.ui_buf, 0, bytemuck::cast_slice(&f.ui[..nu]));
+        }
+        q.write_buffer(&self.ui_uniform, 0, bytemuck::cast_slice(&[w as f32, h as f32, 0.0, 0.0]));
 
         let night = f.sky.night;
         let tint = Vec3::ONE.lerp(f.sky.sun_color / f.sky.sun_color.max_element().max(0.001), 0.22);
@@ -572,7 +691,8 @@ impl Renderer {
             fx: [f.post.bloom_intensity, f.post.vignette, f.sky.exposure, f.post.saturation],
             grade: [tint.x, tint.y, tint.z, f.post.contrast],
             misc: [f.time, f.camera.near, f.camera.far, 1.5 - 0.7 * night],
-            flags: [f.post.dof as u32 as f32, f.post.bloom as u32 as f32, 0.0, 0.0],
+            flags: [f.post.dof as u32 as f32, f.post.bloom as u32 as f32, f.fade, 0.0],
+            flash: f.flash,
         };
         q.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post));
 
@@ -596,6 +716,11 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.terrain.vb.slice(..));
             pass.set_index_buffer(self.terrain.ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.terrain.count, 0, 0..1);
+            if self.dyn_count > 0 {
+                pass.set_vertex_buffer(0, self.dyn_vb.slice(..));
+                pass.set_index_buffer(self.dyn_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.dyn_count, 0, 0..1);
+            }
             if ns > 0 {
                 pass.set_pipeline(&self.p_sprite_shadow);
                 pass.set_bind_group(0, &self.shadow_globals_bg, &[]);
@@ -633,6 +758,11 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.terrain.vb.slice(..));
             pass.set_index_buffer(self.terrain.ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.terrain.count, 0, 0..1);
+            if self.dyn_count > 0 {
+                pass.set_vertex_buffer(0, self.dyn_vb.slice(..));
+                pass.set_index_buffer(self.dyn_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.dyn_count, 0, 0..1);
+            }
 
             if ns > 0 {
                 pass.set_pipeline(&self.p_sprite);
@@ -680,6 +810,21 @@ impl Renderer {
 
         // 4. composite to the final target
         fullscreen(&mut enc, "composite", view, &self.p_composite, &self.targets.composite_bg);
+
+        // 5. UI overlay
+        if nu > 0 {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.p_ui);
+            pass.set_bind_group(0, &self.ui_bg, &[]);
+            pass.set_vertex_buffer(0, self.ui_buf.slice(..));
+            pass.draw(0..nu as u32, 0..1);
+        }
 
         self.gfx.queue.submit(Some(enc.finish()));
     }

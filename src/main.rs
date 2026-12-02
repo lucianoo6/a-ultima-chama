@@ -1,18 +1,24 @@
-//! OCTO-ENGINE: an HD-2D (pixel-art sprites in a 3D diorama) engine in Rust + wgpu.
+//! A ÚLTIMA CHAMA - an HD-2D campaign running on OCTO-ENGINE (Rust + wgpu).
 //!
-//! Run the interactive demo:   cargo run --release
-//! Render a screenshot:        cargo run --release -- --screenshot out.png --time 18.6 --size 1920x1080
+//! Play:                     cargo run --release
+//! Render a screenshot:      cargo run --release -- --screenshot out.png --scene level2 --size 1920x1080
+//! Dump the procedural art:  cargo run --release -- --dump-art <dir>
 
+mod art;
+mod audio;
+mod audio_events;
 mod camera;
-mod demo;
+mod game;
 mod gfx;
 mod input;
+mod levels;
 mod mesh;
 mod particles;
 mod renderer;
 mod shaders;
 mod sky;
 mod texture;
+mod ui;
 mod util;
 mod world;
 
@@ -23,25 +29,32 @@ use winit::{
     event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
-    window::WindowBuilder,
+    window::{Fullscreen, WindowBuilder},
 };
 
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
-fn build(gfx: gfx::Gfx) -> (renderer::Renderer, demo::Demo) {
+fn build(gfx: gfx::Gfx) -> (renderer::Renderer, game::Game) {
     let (atlas, aw, ah) = texture::terrain_atlas();
     let sheet = texture::build_sprite_sheet();
-    let demo = demo::Demo::new(sheet);
-    let terrain = demo.world.terrain_mesh();
-    let water = demo.world.water_mesh();
-    // the demo keeps its own copy of the sheet's rects; rebuild the pixels for the GPU
-    let sheet_gpu = texture::build_sprite_sheet();
-    let renderer = renderer::Renderer::new(gfx, &terrain, &water, (&atlas, aw, ah), &sheet_gpu);
-    (renderer, demo)
+    let renderer = renderer::Renderer::new(gfx, &mesh::MeshBuilder::default(), &mesh::MeshBuilder::default(), (&atlas, aw, ah), &sheet);
+    let game = game::Game::new(sheet);
+    (renderer, game)
 }
 
+fn save_png(path: &str, px: &[u8], w: u32, h: u32) {
+    let file = std::fs::File::create(path).expect("create png");
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().unwrap().write_image_data(px).unwrap();
+}
+
+/// Headless render. `--scene` picks what to show (title, story, level1..4, dialog,
+/// pause, clear, dead, boss, puzzle, ending); `--frames` simulates that many frames
+/// first; `--hold KEY` keeps a key pressed while simulating (e.g. KeyW).
 fn screenshot(args: &[String]) {
     let path = arg(args, "--screenshot").unwrap_or_else(|| "screenshot.png".into());
     let (w, h) = arg(args, "--size")
@@ -49,70 +62,106 @@ fn screenshot(args: &[String]) {
         .unwrap_or((1280u32, 720u32));
     let gfx = gfx::Gfx::new_headless(w, h);
     println!("adapter: {}", gfx.adapter_name);
-    let (mut renderer, mut demo) = build(gfx);
-    if let Some(t) = arg(args, "--time").and_then(|s| s.parse::<f32>().ok()) {
-        demo.time_of_day = t;
-    }
-    demo.settings.auto_time = false;
+    let (mut renderer, mut game) = build(gfx);
+    let scene = arg(args, "--scene").unwrap_or_else(|| "level1".into());
+    game.debug_setup(&scene);
     if let Some(v) = arg(args, "--yaw").and_then(|s| s.parse::<f32>().ok()) {
-        demo.camera.yaw = v.to_radians();
+        game.camera.yaw = v.to_radians();
     }
     if let Some(v) = arg(args, "--pitch").and_then(|s| s.parse::<f32>().ok()) {
-        demo.camera.pitch = v.to_radians();
+        game.camera.pitch = v.to_radians();
     }
     if let Some(v) = arg(args, "--zoom").and_then(|s| s.parse::<f32>().ok()) {
-        demo.camera.distance = v;
+        game.camera.distance = v;
     }
-    if let (Some(x), Some(z)) = (arg(args, "--x").and_then(|s| s.parse::<f32>().ok()), arg(args, "--z").and_then(|s| s.parse::<f32>().ok())) {
-        demo.camera.target = glam::Vec3::new(x, 2.5, z);
+    let mut input = input::Input::default();
+    if let Some(k) = arg(args, "--hold") {
+        for key in k.split(',') {
+            if let Some(code) = parse_key(key) {
+                input.held.insert(code);
+            }
+        }
     }
-    let input = input::Input::default();
-    // warm up a few seconds so particles, NPCs and the camera settle
-    for _ in 0..180 {
-        demo.update(1.0 / 60.0, &input, w as f32 / h as f32);
+    let frames: usize = arg(args, "--frames").and_then(|s| s.parse().ok()).unwrap_or(120);
+    for _ in 0..frames {
+        game.update(1.0 / 60.0, &input, w as f32 / h as f32);
+        input.pressed.clear();
+        game.sync_gpu(&mut renderer);
+        game.prepare(w, h);
     }
-    if arg(args, "--x").is_some() {
-        demo.camera.target = glam::Vec3::new(arg(args, "--x").unwrap().parse().unwrap(), 2.5, arg(args, "--z").and_then(|s| s.parse().ok()).unwrap_or(28.0));
+    let pixels = renderer.render_to_image(&game.frame_data());
+    save_png(&path, &pixels, w, h);
+    println!("wrote {path} ({w}x{h}) hero at {:?}", game.hero_pos());
+}
+
+fn parse_key(s: &str) -> Option<KeyCode> {
+    Some(match s {
+        "KeyW" => KeyCode::KeyW,
+        "KeyA" => KeyCode::KeyA,
+        "KeyS" => KeyCode::KeyS,
+        "KeyD" => KeyCode::KeyD,
+        "Shift" => KeyCode::ShiftLeft,
+        "Space" => KeyCode::Space,
+        _ => return None,
+    })
+}
+
+fn dump_art(dir: &str) {
+    let sheet = texture::build_sprite_sheet();
+    let mut px = sheet.rgba.clone();
+    for p in px.chunks_mut(4) {
+        if p[3] != 0 {
+            p[3] = 255;
+        }
     }
-    demo.prepare();
-    let pixels = renderer.render_to_image(&demo.frame_data());
-    let file = std::fs::File::create(&path).expect("create png");
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().unwrap().write_image_data(&pixels).unwrap();
-    println!("wrote {path} ({w}x{h})");
+    save_png(&format!("{dir}/sprites.png"), &px, sheet.w, sheet.h);
+    let (mut atlas, aw, ah) = texture::terrain_atlas();
+    for p in atlas.chunks_mut(4) {
+        p[3] = 255;
+    }
+    save_png(&format!("{dir}/atlas.png"), &atlas, aw, ah);
+    println!("wrote art to {dir}");
 }
 
 fn main() {
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
+    if let Some(dir) = arg(&args, "--dump-art") {
+        dump_art(&dir);
+        return;
+    }
     if args.iter().any(|a| a == "--screenshot") {
         screenshot(&args);
         return;
     }
+    let muted = args.iter().any(|a| a == "--mute");
 
-    println!("OCTO-ENGINE HD-2D demo\n  WASD/arrows move (Shift runs)   Q/E rotate camera   R/F tilt   wheel zoom   right-drag orbit\n  1 DoF  2 Bloom  3 Shadows  4 Vignette  T pause time  5 fast time  [ ] scrub time  O auto-orbit  Esc quit");
+    println!("A ÚLTIMA CHAMA - OCTO-ENGINE\n  WASD/setas mover · Shift correr · Espaço interagir · F clarão · Q/E girar câmera · roda zoom · Esc pausa · F11 tela cheia");
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
-    let window = Arc::new(WindowBuilder::new().with_title("OCTO-ENGINE").with_inner_size(LogicalSize::new(1280.0, 720.0)).build(&event_loop).unwrap());
+    let window = Arc::new(WindowBuilder::new().with_title("A Última Chama").with_inner_size(LogicalSize::new(1280.0, 720.0)).build(&event_loop).unwrap());
     let gfx = gfx::Gfx::new_windowed(window.clone());
     println!("adapter: {}", gfx.adapter_name);
-    let (mut renderer, mut demo) = build(gfx);
+    let (mut renderer, mut game) = build(gfx);
+    let mut audio = if muted { audio::Audio::disabled() } else { audio::Audio::new() };
     let mut input = input::Input::default();
     let mut last = Instant::now();
-    let (mut fps_t, mut fps_n, mut fps) = (0.0f32, 0u32, 60.0f32);
+    let (mut fps_t, mut fps_n) = (0.0f32, 0u32);
 
     event_loop
         .run(move |event, elwt| match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => elwt.exit(),
                 WindowEvent::Resized(s) => renderer.resize(s.width, s.height),
+                WindowEvent::Focused(false) => input.held.clear(),
                 WindowEvent::KeyboardInput { event, .. } => {
                     if let PhysicalKey::Code(code) = event.physical_key {
-                        if code == KeyCode::Escape {
-                            elwt.exit();
+                        if code == KeyCode::F11 && event.state == ElementState::Pressed && !event.repeat {
+                            window.set_fullscreen(if window.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) });
+                        }
+                        if code == KeyCode::KeyM && event.state == ElementState::Pressed && !event.repeat {
+                            audio.toggle_mute();
                         }
                         input.key(code, event.state == ElementState::Pressed, event.repeat);
                     }
@@ -130,10 +179,19 @@ fn main() {
                     let dt = (now - last).as_secs_f32();
                     last = now;
                     let (w, h) = renderer.size();
-                    demo.update(dt, &input, w as f32 / h as f32);
+                    game.update(dt, &input, w as f32 / h.max(1) as f32);
                     input.end_frame();
-                    demo.prepare();
-                    match renderer.render_frame(&demo.frame_data()) {
+                    if game.quit {
+                        elwt.exit();
+                        return;
+                    }
+                    for s in game.sfx.drain(..) {
+                        audio.play(s);
+                    }
+                    audio.music(game.music);
+                    game.sync_gpu(&mut renderer);
+                    game.prepare(w, h);
+                    match renderer.render_frame(&game.frame_data()) {
                         Ok(()) => {}
                         Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => renderer.resize(w, h),
                         Err(wgpu::SurfaceError::OutOfMemory) => elwt.exit(),
@@ -141,11 +199,10 @@ fn main() {
                     }
                     fps_t += dt;
                     fps_n += 1;
-                    if fps_t > 0.5 {
-                        fps = fps_n as f32 / fps_t;
+                    if fps_t > 1.0 {
+                        window.set_title(&game.title(fps_n as f32 / fps_t));
                         fps_t = 0.0;
                         fps_n = 0;
-                        window.set_title(&demo.title(fps));
                     }
                 }
                 _ => {}

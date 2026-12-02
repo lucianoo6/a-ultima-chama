@@ -14,7 +14,7 @@ pub type Rgb = [u8; 3];
 
 pub const TILE: usize = 32;
 pub const ATLAS_COLS: usize = 8;
-pub const ATLAS_ROWS: usize = 3;
+pub const ATLAS_ROWS: usize = 4;
 
 pub mod tiles {
     pub const GRASS_TOP: usize = 0;
@@ -36,7 +36,16 @@ pub mod tiles {
     pub const ROOF_BLUE: usize = 16;
     pub const AWNING: usize = 17;
     pub const DOOR_TOP: usize = 18;
-    pub const COUNT: usize = 19;
+    pub const SANDSTONE: usize = 19;
+    pub const SAND_FLOOR: usize = 20;
+    pub const DARK_STONE: usize = 21;
+    pub const RUNE: usize = 22;
+    pub const PLATE: usize = 23;
+    pub const FOREST_FLOOR: usize = 24;
+    pub const MOSS_STONE: usize = 25;
+    pub const GOLD_RUNE: usize = 26;
+    pub const DARK_FLOOR: usize = 27;
+    pub const COUNT: usize = 28;
 }
 use tiles::*;
 
@@ -45,11 +54,11 @@ use tiles::*;
 pub fn hex(h: u32) -> Rgb {
     [(h >> 16) as u8, (h >> 8) as u8, h as u8]
 }
-fn mixc(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub(crate) fn mixc(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
     [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
 }
-fn shade(c: Rgb, f: f32) -> Rgb {
+pub(crate) fn shade(c: Rgb, f: f32) -> Rgb {
     let m = |x: u8| (x as f32 * f).round().clamp(0.0, 255.0) as u8;
     [m(c[0]), m(c[1]), m(c[2])]
 }
@@ -344,6 +353,145 @@ fn awning(x: usize, y: usize) -> Rgb {
     c
 }
 
+
+// ---- campaign tiles (desert, summit, forest)
+
+fn sandstone(x: usize, y: usize) -> Rgb {
+    let row = y / 8;
+    let xs = x + if row % 2 == 1 { 8 } else { 0 };
+    let (lx, ly) = (xs % 16, y % 8);
+    if lx == 0 || ly == 0 {
+        return hex(0x9a6a3a);
+    }
+    let pal = [hex(0xd9a866), hex(0xe3b673), hex(0xcf9a58)];
+    let mut c = pal[(hash_u32((xs / 16) as i32, row as i32, 123) % 3) as usize];
+    if ly == 1 {
+        c = shade(c, 1.08);
+    }
+    if ly == 7 {
+        c = shade(c, 0.84);
+    }
+    if h(x, y, 129) > 0.92 {
+        c = shade(c, 0.88);
+    }
+    c
+}
+fn sand_floor(x: usize, y: usize) -> Rgb {
+    let (lx, ly) = (x % 16, y % 16);
+    if lx == 0 || ly == 0 {
+        return hex(0xa77a44);
+    }
+    let pal = [hex(0xe6c486), hex(0xdcb878), hex(0xeccd94)];
+    let mut c = pal[(hash_u32((x / 16) as i32, (y / 16) as i32, 131) % 3) as usize];
+    if lx == 1 || ly == 1 {
+        c = shade(c, 1.07);
+    }
+    if lx == 15 || ly == 15 {
+        c = shade(c, 0.86);
+    }
+    // hairline cracks
+    let r = hash_u32((x / 16) as i32, (y / 16) as i32, 137);
+    if r % 3 == 0 && (lx as i32 - ly as i32 + (r % 5) as i32).abs() == 2 && lx > 3 && lx < 12 {
+        c = shade(c, 0.8);
+    }
+    c
+}
+fn dark_stone(x: usize, y: usize) -> Rgb {
+    let row = y / 8;
+    let xs = x + if row % 2 == 1 { 8 } else { 0 };
+    let (lx, ly) = (xs % 16, y % 8);
+    if lx == 0 || ly == 0 {
+        return hex(0x16131d);
+    }
+    let pal = [hex(0x2c2836), hex(0x353042), hex(0x3f394e)];
+    let mut c = pal[(hash_u32((xs / 16) as i32, row as i32, 141) % 3) as usize];
+    if ly == 1 {
+        c = shade(c, 1.18);
+    }
+    if h(x, y, 143) > 0.95 {
+        c = hex(0x5a4a7a);
+    }
+    c
+}
+fn dark_floor(x: usize, y: usize) -> Rgb {
+    let (lx, ly) = (x % 16, y % 16);
+    if lx == 0 || ly == 0 {
+        return hex(0x1a1622);
+    }
+    let pal = [hex(0x34303f), hex(0x3a3546), hex(0x2f2b39)];
+    let mut c = pal[(hash_u32((x / 16) as i32, (y / 16) as i32, 151) % 3) as usize];
+    if lx == 1 || ly == 1 {
+        c = shade(c, 1.12);
+    }
+    if h(x, y, 153) > 0.96 {
+        c = hex(0x4a3f62);
+    }
+    c
+}
+/// Dark slab with a glowing ring glyph (alpha = emissive mask).
+fn rune(x: usize, y: usize) -> (Rgb, u8) {
+    let (dx, dy) = (x as f32 + 0.5 - 16.0, y as f32 + 0.5 - 16.0);
+    let r = (dx * dx + dy * dy).sqrt();
+    let ring = (r - 10.0).abs() < 1.0;
+    let ang = dy.atan2(dx);
+    let spokes = r < 9.0 && r > 4.0 && ((ang * 4.0 / std::f32::consts::PI).fract().abs() < 0.12 || (ang * 4.0 / std::f32::consts::PI).fract().abs() > 0.88);
+    let dot = r < 2.0;
+    if ring || spokes || dot {
+        return (mixc(hex(0xd8a0ff), hex(0x9a5cff), r / 11.0), 255);
+    }
+    (dark_floor(x, y), 0)
+}
+fn plate(x: usize, y: usize) -> (Rgb, u8) {
+    if x < 2 || y < 2 || x > 29 || y > 29 {
+        return (hex(0x8a6236), 0);
+    }
+    if x < 4 || y < 4 || x > 27 || y > 27 {
+        return (if x < 4 || y < 4 { hex(0xf0d39c) } else { hex(0xb08048) }, 0);
+    }
+    let (dx, dy) = (x as f32 + 0.5 - 16.0, y as f32 + 0.5 - 16.0);
+    let r = (dx * dx + dy * dy).sqrt();
+    let ang = dy.atan2(dx) / std::f32::consts::TAU * 8.0;
+    let ray = r > 7.0 && r < 11.0 && (ang.fract() < 0.18 || ang.fract() > 0.82);
+    if r < 5.0 || ray {
+        return (mixc(hex(0xfff0a0), hex(0xffb030), r / 11.0), 255);
+    }
+    if r < 6.0 {
+        return (hex(0x9a6a3a), 0);
+    }
+    (shade(sand_floor(x, y), 0.94), 0)
+}
+fn gold_rune(x: usize, y: usize) -> (Rgb, u8) {
+    let (dx, dy) = (x as i32 - 16, y as i32 - 15);
+    // a stylised sun: disc + four rays
+    let d2 = dx * dx + dy * dy;
+    let glyph = d2 <= 20 || (dx == 0 && dy.abs() <= 10 && dy.abs() >= 6) || (dy == 0 && dx.abs() <= 10 && dx.abs() >= 6);
+    if glyph && (4..28).contains(&x) {
+        return (if d2 <= 6 { hex(0xfff4c0) } else { hex(0xffc848) }, 255);
+    }
+    (sandstone(x, y), 0)
+}
+fn forest_floor(x: usize, y: usize) -> Rgb {
+    let pal = [hex(0x24502a), hex(0x2c5e30), hex(0x356b36), hex(0x3f7a3c)];
+    let mut c = band(fbm(x, y, 161), &pal);
+    let r = h(x, y, 163);
+    if r > 0.975 {
+        c = hex(0xb8742c); // fallen leaf
+    } else if r > 0.955 {
+        c = hex(0x8a5a24);
+    } else if r < 0.03 {
+        c = hex(0x1a3a1e);
+    }
+    c
+}
+fn moss_stone(x: usize, y: usize) -> Rgb {
+    let c = stone_brick(x, y);
+    let m = fbm(x, y, 171);
+    if m > 0.62 || (y % 8 < 2 && m > 0.45) {
+        return band((m - 0.45) * 2.0, &[hex(0x3c6a32), hex(0x4c7e3a), hex(0x5f9446)]);
+    }
+    shade(c, 0.82)
+}
+
 fn paint_tile(kind: usize, x: usize, y: usize) -> ([u8; 3], u8) {
     let c = match kind {
         GRASS_TOP => grass(x, y),
@@ -377,6 +525,15 @@ fn paint_tile(kind: usize, x: usize, y: usize) -> ([u8; 3], u8) {
         DOOR_BOTTOM => door(x, y, false),
         DOOR_TOP => door(x, y, true),
         AWNING => awning(x, y),
+        SANDSTONE => sandstone(x, y),
+        SAND_FLOOR => sand_floor(x, y),
+        DARK_STONE => dark_stone(x, y),
+        RUNE => return rune(x, y),
+        PLATE => return plate(x, y),
+        FOREST_FLOOR => forest_floor(x, y),
+        MOSS_STONE => moss_stone(x, y),
+        GOLD_RUNE => return gold_rune(x, y),
+        DARK_FLOOR => dark_floor(x, y),
         _ => [255, 0, 255],
     };
     (c, 0)
@@ -482,6 +639,7 @@ impl Dir {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Acc {
     None,
@@ -489,6 +647,7 @@ pub enum Acc {
     Staff,
     Bag,
     Skirt,
+    Lantern,
 }
 
 #[derive(Clone, Copy)]
@@ -643,6 +802,21 @@ pub fn draw_char(s: &CharStyle, dir: Dir, pose: Pose) -> Canvas {
                     pen.r(14, 4 + by, 1, 1, hex(0xe9a6ff));
                     pen.c.set_glow(2 + 14, 3 + 4 + by, hex(0xf4d8ff));
                 }
+                Acc::Lantern => {
+                    // lantern hanging from the right hand (screen right in front view)
+                    let lx = if front { 12 } else { 2 };
+                    let ly = 18 + by + if pose.arms_up { -6 } else { ar.max(al).min(0) };
+                    let iron = hex(0x2e2a30);
+                    pen.r(lx, ly, 3, 1, iron);
+                    pen.r(lx, ly + 4, 3, 1, iron);
+                    pen.r(lx - 1, ly + 1, 1, 3, iron);
+                    pen.r(lx + 3, ly + 1, 1, 3, iron);
+                    for yy in 1..4 {
+                        for xx in 0..3 {
+                            pen.c.set_glow(lx + xx + 2, ly + yy + 3, if yy == 1 { hex(0xfff2b8) } else { hex(0xffc860) });
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -694,6 +868,19 @@ pub fn draw_char(s: &CharStyle, dir: Dir, pose: Pose) -> Canvas {
                 pen.r(8 + ao.max(0), 3 + by, 3, 3, hex(0x7a4aa8));
                 pen.c.set_glow(9 + ao.max(0) + 2, 4 + 3 + by, hex(0xf4d8ff));
             }
+            if s.acc == Acc::Lantern {
+                let (lx, ly) = (9 + ao.max(-1), 18 + by);
+                let iron = hex(0x2e2a30);
+                pen.r(lx, ly, 3, 1, iron);
+                pen.r(lx, ly + 4, 3, 1, iron);
+                pen.r(lx - 1, ly + 1, 1, 3, iron);
+                pen.r(lx + 3, ly + 1, 1, 3, iron);
+                for yy in 1..4 {
+                    for xx in 0..3 {
+                        pen.c.set_glow(lx + xx + 2, ly + yy + 3, if yy == 1 { hex(0xfff2b8) } else { hex(0xffc860) });
+                    }
+                }
+            }
             // head
             pen.r(5, 4 + by, 7, 7, s.skin);
             pen.p(12, 8 + by, s.skin);
@@ -727,6 +914,16 @@ pub fn roster() -> Vec<(&'static str, CharStyle)> {
         ("hero", CharStyle {
             skin: hex(0xf0c8a0), hair: hex(0x5a3825), tunic: hex(0x3b6fb6), trim: hex(0xe8d28a),
             pants: hex(0x5a4636), boots: hex(0x3a2a20), cape: Some(hex(0xa83232)), hat: None,
+            hair_long: false, acc: Acc::Lantern,
+        }),
+        ("elder", CharStyle {
+            skin: hex(0xe8c09a), hair: hex(0xf2f0ea), tunic: hex(0x2e7d74), trim: hex(0xe8c860),
+            pants: hex(0x24524c), boots: hex(0x2a2a24), cape: Some(hex(0x1f5a54)), hat: None,
+            hair_long: true, acc: Acc::Staff,
+        }),
+        ("guard", CharStyle {
+            skin: hex(0xc98e62), hair: hex(0x1e1610), tunic: hex(0x6a6e7a), trim: hex(0xd0b060),
+            pants: hex(0x3a3a44), boots: hex(0x2a2420), cape: Some(hex(0x2d4f8a)), hat: None,
             hair_long: false, acc: Acc::Sword,
         }),
         ("mage", CharStyle {
@@ -1051,6 +1248,11 @@ pub fn build_sprite_sheet() -> SpriteSheet {
                 ));
             }
         }
+        if name == "hero" {
+            for frame in 0..2 {
+                items.push((format!("hero_cast_{frame}"), draw_char(&style, Dir::Front, Pose { frame, arms_up: true })));
+            }
+        }
         if name == "dancer" {
             for frame in 0..4 {
                 items.push((
@@ -1086,8 +1288,32 @@ pub fn build_sprite_sheet() -> SpriteSheet {
     items.push(("reed0".into(), reed(1)));
     items.push(("reed1".into(), reed(2)));
 
+    // ---- campaign art
+    use crate::art;
+    items.push(("lamp_off".into(), art::lamp_off()));
+    for f in 0..4 {
+        items.push((format!("wisp_{f}"), art::wisp(f)));
+        items.push((format!("boss_{f}"), art::boss(f)));
+    }
+    items.push(("brazier_off".into(), art::brazier(false)));
+    items.push(("brazier_on".into(), art::brazier(true)));
+    for v in 0..3 {
+        items.push((format!("thorns{v}"), art::thorns(11 + v * 7)));
+        items.push((format!("cactus{v}"), art::cactus(v * 5 + 2)));
+    }
+    for v in 0..2 {
+        items.push((format!("palm{v}"), art::palm(v)));
+        items.push((format!("drybush{v}"), art::dry_bush(v + 3)));
+        items.push((format!("glowshroom{v}"), art::glowshroom(v)));
+        items.push((format!("rubble{v}"), art::rubble(v + 1, false)));
+        items.push((format!("darkrubble{v}"), art::rubble(v + 9, true)));
+    }
+    items.push(("seed".into(), art::seed()));
+    items.push(("ember".into(), art::ember()));
+    items.push(("sign".into(), art::signpost()));
+
     // shelf packing
-    let (sw, sh) = (512usize, 512usize);
+    let (sw, sh) = (1024usize, 1024usize);
     items.sort_by(|a, b| b.1.h.cmp(&a.1.h));
     let mut rgba = vec![0u8; sw * sh * 4];
     let mut rects = HashMap::new();

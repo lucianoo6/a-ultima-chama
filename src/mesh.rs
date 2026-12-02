@@ -118,6 +118,20 @@ impl MeshBuilder {
         self.grid(Vec3::new(min.x, max.y, max.z), Vec3::X * size.x, -Vec3::Z * size.z, nx, nz, Vec3::Y, tint, false, move |_, _| (top, 0.0));
     }
 
+    /// Cuboid whose side faces carry an emissive amount (see `fs_terrain`).
+    pub fn cuboid_glow(&mut self, min: Vec3, size: Vec3, top: usize, side: usize, glow: f32) {
+        let max = min + size;
+        let nx = (size.x.ceil() as usize).max(1);
+        let ny = (size.y.ceil() as usize).max(1);
+        let nz = (size.z.ceil() as usize).max(1);
+        let s = move |_: usize, _: usize| (side, glow);
+        self.grid(Vec3::new(min.x, min.y, max.z), Vec3::X * size.x, Vec3::Y * size.y, nx, ny, Vec3::Z, 1.0, true, s);
+        self.grid(Vec3::new(max.x, min.y, min.z), -Vec3::X * size.x, Vec3::Y * size.y, nx, ny, -Vec3::Z, 1.0, true, s);
+        self.grid(Vec3::new(max.x, min.y, max.z), -Vec3::Z * size.z, Vec3::Y * size.y, nz, ny, Vec3::X, 1.0, true, s);
+        self.grid(Vec3::new(min.x, min.y, min.z), Vec3::Z * size.z, Vec3::Y * size.y, nz, ny, -Vec3::X, 1.0, true, s);
+        self.grid(Vec3::new(min.x, max.y, max.z), Vec3::X * size.x, -Vec3::Z * size.z, nx, nz, Vec3::Y, 1.0, false, move |_, _| (top, glow));
+    }
+
     /// A parallelogram patch with a computed normal that is flipped to face `hint`.
     pub fn slope(&mut self, origin: Vec3, u: Vec3, v: Vec3, tile: usize, hint: Vec3, tint: f32) {
         let nu = (u.length().ceil() as usize).max(1);
