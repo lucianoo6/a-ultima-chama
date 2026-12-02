@@ -8,11 +8,34 @@ num diorama 3D iluminado, com tilt-shift, bloom e ciclo dia/noite.
 > lampiões de Sunshade, mantém as sombras longe. Esta noite, todos se apagaram.
 > Você é **Lio**, aprendiz de acendedor de lampiões, e a sua lanterna ainda queima.
 
-## Jogar
+![Título](screenshots/01_titulo.png)
+
+| | |
+|---|---|
+| ![Vila Sunshade](screenshots/02_vila.png) | ![Bosque dos Sussurros](screenshots/03_bosque.png) |
+| ![Ruínas de Âmbar](screenshots/04_ruinas.png) | ![Cume do Eclipse](screenshots/05_chefe.png) |
+
+## Baixar e jogar
+
+Vá em **[Releases](../../releases/latest)** e baixe o arquivo do seu sistema:
+
+| Sistema | Arquivo | Como abrir |
+|---|---|---|
+| Windows 10/11 | `A-Ultima-Chama-windows-x64.zip` | extraia e dê dois cliques em `A-Ultima-Chama.exe` (se o SmartScreen avisar: *Mais informações → Executar assim mesmo*) |
+| Linux | `A-Ultima-Chama-linux-x64.zip` | extraia e rode `./a-ultima-chama` |
+| macOS (Apple Silicon) | `A-Ultima-Chama-macos-arm64.zip` | extraia; na primeira vez, clique com o botão direito em `a-ultima-chama` → *Abrir* |
+
+Requisitos: placa de vídeo com Vulkan, DirectX 12 ou Metal (praticamente qualquer PC dos últimos 10 anos).
+Não precisa instalar nada: arte, fases e som estão todos dentro do executável.
+
+### Compilar o código
 
 ```
 cargo run --release
 ```
+
+Publicar uma nova versão: crie uma tag (`git tag v1.1.0 && git push origin v1.1.0`) e o
+GitHub Actions compila Windows, Linux e macOS e anexa os arquivos ao release.
 
 | Controle | Ação |
 |---|---|

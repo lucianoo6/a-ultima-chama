@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! A ÚLTIMA CHAMA - an HD-2D campaign running on OCTO-ENGINE (Rust + wgpu).
 //!
 //! Play:                     cargo run --release
