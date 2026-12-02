@@ -21,6 +21,8 @@ use winit::keyboard::KeyCode;
 
 #[path = "cutscene.rs"]
 mod cutscene;
+#[path = "reel.rs"]
+pub mod reel;
 
 const MAX_HP: i32 = 4;
 const FLARE_CD: f32 = 2.6;
@@ -227,6 +229,10 @@ pub struct Game {
     cutscene: Option<cutscene::Cutscene>,
     cam_tween: Option<cutscene::CamTween>,
     bars: f32,
+    /// trailer recording: lower-third caption and end card
+    caption: Option<String>,
+    reel_endcard: bool,
+    reel_opener: bool,
 }
 
 fn confirm(i: &Input) -> bool {
@@ -293,6 +299,9 @@ impl Game {
             cutscene: None,
             cam_tween: None,
             bars: 0.0,
+            caption: None,
+            reel_endcard: false,
+            reel_opener: false,
             level,
             sheet,
         };
@@ -2049,6 +2058,10 @@ impl Game {
     }
 
     fn ui_title(&mut self, sel: usize, levels: bool) {
+        if self.reel_endcard {
+            self.ui_endcard();
+            return;
+        }
         let title_items: Vec<String> = self.title_items().iter().map(|i| i.0.to_string()).collect();
         let ui = &mut self.ui;
         let (w, h, s) = (ui.w, ui.h, ui.scale);
@@ -2091,6 +2104,38 @@ impl Game {
         if self.save.finished {
             ui.text_center(w * 0.5, py + ph + 6.0 * s, "★ Campanha concluída ★", 1.0, ui::GOLD);
         }
+    }
+
+    /// Closing card of the trailer.
+    fn ui_endcard(&mut self) {
+        let ui = &mut self.ui;
+        let (w, h, s) = (ui.w, ui.h, ui.scale);
+        if self.reel_opener {
+            ui.rect(0.0, 0.0, w, h, [0.02, 0.01, 0.05, 0.2]);
+            let ty = h * 0.32;
+            ui.text_center(w * 0.5, ty - ui.line_h(1.2) * 1.3, "OCTO-ENGINE apresenta", 1.2, ui::DIM);
+            ui.text_center(w * 0.5, ty, "A ÚLTIMA CHAMA", 6.0, [1.0, 0.8, 0.38, 1.0]);
+            ui.text_center(w * 0.5, ty + ui.line_h(6.0) + 4.0 * s, "Uma aventura HD-2D feita em Rust", 1.6, ui::WHITE);
+            return;
+        }
+        ui.rect(0.0, 0.0, w, h, [0.02, 0.01, 0.05, 0.45]);
+        let ty = h * 0.2;
+        ui.text_center(w * 0.5, ty, "A ÚLTIMA CHAMA", 5.0, [1.0, 0.8, 0.38, 1.0]);
+        let mut y = ty + ui.line_h(5.0) + 6.0 * s;
+        for (l, sz, c) in [
+            ("Uma aventura HD-2D em quatro fases", 1.6, ui::WHITE),
+            ("Feito do zero em Rust + wgpu", 1.3, ui::DIM),
+            ("Arte, fases, fonte e música 100% procedurais: nenhum arquivo de asset", 1.3, ui::DIM),
+        ] {
+            ui.text_center(w * 0.5, y, l, sz, c);
+            y += ui.line_h(sz) * 1.2;
+        }
+        let link = "github.com/lucianoo6/a-ultima-chama";
+        let lw = ui.measure(link, 1.6) + 28.0 * s;
+        let py = h * 0.66;
+        ui.panel(w * 0.5 - lw * 0.5, py, lw, ui.line_h(1.0) + ui.line_h(1.6) + 16.0 * s, 0.95);
+        ui.text_center(w * 0.5, py + 6.0 * s, "Baixe grátis para Windows e Linux", 1.0, ui::GOLD);
+        ui.text_center(w * 0.5, py + 8.0 * s + ui.line_h(1.0), link, 1.6, ui::WHITE);
     }
 
     fn ui_story(&mut self, page: usize) {
@@ -2245,7 +2290,7 @@ impl Game {
             ui.text_center(w * 0.5, cy + ui.line_h(3.0) + 2.0 * s, sub, 1.2, ui::with_alpha([0.95, 0.9, 0.82, 1.0], a));
         }
         // control hint during the first seconds of the first phase
-        if lv_id == 0 && self.level_time < 25.0 && self.dialog.is_none() {
+        if lv_id == 0 && self.level_time < 25.0 && self.dialog.is_none() && self.caption.is_none() {
             let hint = "WASD mover · SHIFT correr · ESPAÇO interagir · Q/E girar câmera · H todos os controles";
             ui.text_center(w * 0.5, h - 16.0 * s, hint, 1.0, ui::with_alpha(ui::DIM, ((25.0 - self.level_time) / 3.0).min(1.0)));
         }
@@ -2257,6 +2302,15 @@ impl Game {
             self.ui_minimap();
         }
         self.ui_dialog();
+        if let Some(c) = self.caption.clone() {
+            let a = (self.level_time * 2.0).min(1.0);
+            let ui = &mut self.ui;
+            let s = ui.scale;
+            let cw = ui.measure(&c, 1.5) + 22.0 * s;
+            let (x, y) = (ui.w * 0.5 - cw * 0.5, 8.0 * s);
+            ui.panel(x, y, cw, ui.line_h(1.5) + 10.0 * s, a);
+            ui.text_center(ui.w * 0.5, y + 5.0 * s, &c, 1.5, ui::with_alpha(ui::GOLD, a));
+        }
     }
 
     fn ui_bars(&mut self, k: f32) {
@@ -2696,6 +2750,10 @@ impl Game {
     /// Screenshot helper: is the game in normal play (for scripted tests)?
     pub fn hero_pos(&self) -> Vec3 {
         self.hero.a.pos
+    }
+
+    pub fn debug_state(&self) -> String {
+        format!("{:?} hp={} cut={} dialog={} wisp0={:?}", self.screen, self.hero.hp, self.cutscene.is_some(), self.dialog.is_some(), self.level.wisps.iter().find(|w| w.dead <= 0.0).map(|w| w.pos))
     }
 }
 

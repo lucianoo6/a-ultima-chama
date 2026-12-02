@@ -102,6 +102,129 @@ fn screenshot(args: &[String]) {
     println!("wrote {path} ({w}x{h}) hero at {:?}", game.hero_pos());
 }
 
+/// Records the gameplay trailer: every frame is rendered headless and piped to
+/// ffmpeg; the game's sound events are replayed through the synth into a WAV
+/// that is muxed with the video. `--reel out.mp4 [--size 1920x1080] [--shots a,b]`
+fn reel(args: &[String]) {
+    use game::reel::{Director, SHOTS};
+    use std::io::Write;
+    let out = arg(args, "--reel").unwrap_or_else(|| "gameplay.mp4".into());
+    let (w, h) = arg(args, "--size")
+        .and_then(|s| s.split_once('x').map(|(a, b)| (a.parse().unwrap_or(1920), b.parse().unwrap_or(1080))))
+        .unwrap_or((1920u32, 1080u32));
+    let only: Option<Vec<String>> = arg(args, "--shots").map(|s| s.split(',').map(|x| x.to_lowercase()).collect());
+    let fps = 30u32;
+    let video_tmp = format!("{out}.video.mp4");
+    let audio_tmp = format!("{out}.audio.wav");
+    let gfx = gfx::Gfx::new_headless(w, h);
+    println!("adapter: {}", gfx.adapter_name);
+    let (mut renderer, mut game) = build(gfx);
+    let mut ff = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
+        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", &video_tmp])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("ffmpeg not found");
+    let mut pipe = ff.stdin.take().unwrap();
+    let mut events: Vec<(f32, Option<audio_events::Sfx>, Option<audio_events::Music>)> = Vec::new();
+    let mut clock = 0.0f32;
+    let mut last_music = None;
+    let sub = 2;
+    let dt = 1.0 / (fps * sub) as f32;
+    let start = Instant::now();
+    let mut frames = 0u32;
+    for &(shot, dur) in SHOTS {
+        if let Some(o) = &only {
+            if !o.contains(&format!("{shot:?}").to_lowercase()) {
+                continue;
+            }
+        }
+        game.reel_setup(shot);
+        let mut d = Director::new(shot);
+        println!("shot {shot:?} ({dur}s)");
+        while d.t < dur {
+            for _ in 0..sub {
+                let input = game.reel_input(&mut d);
+                game.update(dt, &input, w as f32 / h as f32);
+                d.t += dt;
+                clock += dt;
+                for s in game.sfx.drain(..) {
+                    if s != audio_events::Sfx::Step {
+                        events.push((clock, Some(s), None));
+                    }
+                }
+                if last_music != Some(game.music) {
+                    last_music = Some(game.music);
+                    events.push((clock, None, Some(game.music)));
+                }
+            }
+            game.sync_gpu(&mut renderer);
+            game.prepare(w, h);
+            let px = renderer.render_to_image(&game.frame_data());
+            pipe.write_all(&px).expect("ffmpeg pipe");
+            frames += 1;
+            if std::env::var_os("REEL_DEBUG").is_some() && frames % 15 == 0 {
+                println!("    t={:.2} hero={:?} {}", d.t, game.hero_pos(), game.debug_state());
+            }
+            if frames % 60 == 0 {
+                println!("  {frames} frames, {:.1}s elapsed", start.elapsed().as_secs_f32());
+            }
+        }
+    }
+    drop(pipe);
+    ff.wait().expect("ffmpeg");
+    // soundtrack
+    let rate = 48000u32;
+    let mut synth = audio::Synth::new(rate as f32);
+    let total = (clock * rate as f32) as usize;
+    let mut pcm: Vec<i16> = Vec::with_capacity(total * 2);
+    let mut buf = vec![0.0f32; 2 * 480];
+    let mut ei = 0;
+    let mut t = 0.0f32;
+    while pcm.len() < total * 2 {
+        while ei < events.len() && events[ei].0 <= t {
+            if let Some(s) = events[ei].1 {
+                synth.play(s);
+            }
+            if let Some(m) = events[ei].2 {
+                synth.set_music(m);
+            }
+            ei += 1;
+        }
+        synth.render(&mut buf, 2);
+        pcm.extend(buf.iter().map(|v| (v.clamp(-1.0, 1.0) * 32000.0) as i16));
+        t += 480.0 / rate as f32;
+    }
+    let mut wav = Vec::with_capacity(44 + pcm.len() * 2);
+    let data_len = (pcm.len() * 2) as u32;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for s in &pcm {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(&audio_tmp, wav).expect("write wav");
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-i", &video_tmp, "-i", &audio_tmp, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", &out])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        let _ = std::fs::remove_file(&video_tmp);
+        let _ = std::fs::remove_file(&audio_tmp);
+    }
+    println!("wrote {out}: {frames} frames ({:.1}s of video) in {:.0}s", clock, start.elapsed().as_secs_f32());
+}
+
 fn parse_key(s: &str) -> Option<KeyCode> {
     Some(match s {
         "KeyW" => KeyCode::KeyW,
@@ -140,6 +263,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "--screenshot") {
         screenshot(&args);
+        return;
+    }
+    if args.iter().any(|a| a == "--reel") {
+        reel(&args);
         return;
     }
     let muted = args.iter().any(|a| a == "--mute");

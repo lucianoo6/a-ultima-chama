@@ -105,6 +105,7 @@ cargo test --release      # shaders, fonte, sintetizador e testes que JOGAM a ca
 cargo run --release -- --screenshot out.png --scene level3 --size 1920x1080
 cargo run --release -- --screenshot walk.png --scene level2 --hold KeyW --frames 200
 cargo run --release -- --dump-art pasta/    # exporta o atlas e a sprite sheet
+cargo run --release -- --reel gameplay.mp4 --size 1920x1080   # grava o trailer de gameplay (precisa do ffmpeg)
 ```
 
 Cenas para `--scene`: `title story level1 level2 level3 level4 dialog pause help clear dead boss puzzle ending cut1 cut2 cut3 cut4 victory ascend` (use `--advance 60` para avançar os diálogos das cutscenes).
